@@ -69,18 +69,17 @@ uint64_t get_proc_total(void) {
 	char errbuf[LINE_MAX];
         int count;
 	kvm_t *kd;
-	struct kinfo_proc *kp;
+	struct kinfo_proc2 *kp;
 
 	if ((kd = kvm_openfiles(NULL, NULL, NULL, KVM_NO_FILES, errbuf)) == NULL)
 		return (0);
 
-	if ((kp = kvm_getprocs(kd, KERN_PROC_ALL, 0, &count)) == NULL) {
+	if ((kp = kvm_getproc2(kd, KERN_PROC_ALL, 0, sizeof(*kp), &count)) == NULL) {
 		(void) kvm_close(kd);
 		return(0);
 	}
 
 	kvm_close(kd);
-	free(kp);
 	return (unsigned long) (count);
 }
 

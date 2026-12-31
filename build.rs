@@ -35,11 +35,13 @@ fn main() {
         }
         "netbsd" => {
             println!("cargo:rustc-flags=-l pthread");
-            println!("cargo:rustc-link-lib=kvm");
             builder.file("c/netbsd.c")
         }
         "haiku" => builder.file("c/haiku.c"),
         _ => panic!("unsupported system: {}", target_os),
     };
     builder.compile("info");
+    if target_os == "netbsd" {
+        println!("cargo:rustc-link-lib=kvm");
+    }
 }
