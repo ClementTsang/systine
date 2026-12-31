@@ -7,7 +7,6 @@ unsafe extern "C" {
     #[cfg(any(
         target_vendor = "apple",
         target_os = "windows",
-        target_os = "freebsd",
         target_os = "openbsd",
         target_os = "netbsd"
     ))]
@@ -26,12 +25,7 @@ unsafe extern "C" {
     ))]
     pub fn get_cpu_speed(speed: &mut u64) -> i32;
 
-    #[cfg(any(
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "haiku"
-    ))]
+    #[cfg(any(target_os = "openbsd", target_os = "netbsd", target_os = "haiku"))]
     pub fn get_cpu_speed() -> u64;
 
     #[cfg(target_os = "windows")]
@@ -40,7 +34,6 @@ unsafe extern "C" {
     #[cfg(any(
         target_vendor = "apple",
         target_os = "windows",
-        target_os = "freebsd",
         target_os = "openbsd",
         target_os = "netbsd",
         target_os = "haiku"
@@ -53,12 +46,12 @@ unsafe extern "C" {
     #[cfg(target_vendor = "apple")]
     pub fn get_mem_info(mi: &mut super::MemInfo) -> i32;
 
-    #[cfg(any(target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+    #[cfg(any(target_os = "openbsd", target_os = "netbsd"))]
     pub fn get_mem_info_bsd(mi: &mut super::MemInfo) -> i32;
 
     #[cfg(any(target_vendor = "apple", target_os = "windows", target_os = "haiku"))]
     pub fn get_disk_info() -> super::DiskInfo;
 
-    #[cfg(any(target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+    #[cfg(any(target_os = "openbsd", target_os = "netbsd"))]
     pub fn get_disk_info_bsd(di: &mut super::DiskInfo) -> i32;
 }
