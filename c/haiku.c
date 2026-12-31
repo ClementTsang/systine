@@ -42,6 +42,8 @@ unsigned long get_cpu_speed(void) {
 	get_cpu_topology_info(NULL, &topologyNodeCount);
 	if (topologyNodeCount != 0)
 		topology = (cpu_topology_node_info*)calloc(topologyNodeCount, sizeof(cpu_topology_node_info));
+	if (topologyNodeCount != 0 && topology == NULL)
+		return 0;
 	get_cpu_topology_info(topology, &topologyNodeCount);
 
 	uint64 cpuFrequency = 0;
@@ -104,6 +106,9 @@ MemInfo get_mem_info(void) {
 
 DiskInfo get_disk_info(void) {
 	DiskInfo di;
+
+	di.total = 0;
+	di.free = 0;
 
   fs_info info;
   int32 cookie = 0;

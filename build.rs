@@ -35,6 +35,7 @@ fn main() {
         }
         "netbsd" => {
             println!("cargo:rustc-flags=-l pthread");
+            println!("cargo:rustc-link-lib=kvm");
             builder.file("c/netbsd.c")
         }
         "haiku" => builder.file("c/haiku.c"),

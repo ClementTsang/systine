@@ -63,20 +63,20 @@ pub fn cpu_speed() -> Result<u64, Error> {
 pub fn loadavg() -> Result<LoadAvg, Error> {
     let mut s = String::new();
     File::open("/proc/loadavg")?.read_to_string(&mut s)?;
-    let loads: Vec<f64> = s
-        .trim()
-        .split(' ')
+    parse_loadavg(&s)
+}
+
+fn parse_loadavg(input: &str) -> Result<LoadAvg, Error> {
+    let mut values = input
+        .split_whitespace()
         .take(3)
-        .map(|val| {
-            val.parse::<f64>()
-                .expect("loadavg should be valid f64 values")
-        })
-        .collect();
-    Ok(LoadAvg {
-        one: loads[0],
-        five: loads[1],
-        fifteen: loads[2],
-    })
+        .map(|value| value.parse::<f64>().map_err(|_| Error::Unknown));
+
+    let one = values.next().transpose()?.ok_or(Error::Unknown)?;
+    let five = values.next().transpose()?.ok_or(Error::Unknown)?;
+    let fifteen = values.next().transpose()?.ok_or(Error::Unknown)?;
+
+    Ok(LoadAvg { one, five, fifteen })
 }
 
 /// Get current processes quantity.
@@ -189,4 +189,26 @@ pub fn boottime() -> Result<libc::timeval, Error> {
         bt.tv_usec = secs[1] as libc::suseconds_t;
     }
     Ok(bt)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_loadavg;
+
+    #[test]
+    fn parse_loadavg_accepts_three_values_and_trailing_fields() {
+        let Ok(load) = parse_loadavg("0.25 1.5 2.75 4/5 6") else {
+            panic!("valid load average input was rejected");
+        };
+
+        assert_eq!(load.one, 0.25);
+        assert_eq!(load.five, 1.5);
+        assert_eq!(load.fifteen, 2.75);
+    }
+
+    #[test]
+    fn parse_loadavg_rejects_missing_or_invalid_values() {
+        assert!(parse_loadavg("1.0 2.0").is_err());
+        assert!(parse_loadavg("1.0 invalid 3.0").is_err());
+    }
 }
