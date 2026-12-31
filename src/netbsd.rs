@@ -7,9 +7,6 @@ use std::ptr::null_mut;
 use crate::c_helpers;
 use crate::{DiskInfo, Error, LoadAvg, MemInfo};
 
-static OS_CTL_KERN: libc::c_int = 1;
-static OS_KERN_BOOTTIME: libc::c_int = 21;
-
 /// Get operation system type.
 pub fn os_type() -> Result<String, Error> {
     Ok("netbsd".to_string())
@@ -146,20 +143,30 @@ pub fn hostname() -> Result<String, Error> {
 
 /// Get system boottime.
 pub fn boottime() -> Result<libc::timeval, Error> {
-    let mut bt = libc::timeval {
-        tv_sec: 0,
-        tv_usec: 0,
-    };
+    let mut mib = [0; 2];
+    let mut mib_len = mib.len();
+    if unsafe { libc::sysctlnametomib(c"kern.boottime".as_ptr(), mib.as_mut_ptr(), &mut mib_len) }
+        == -1
+    {
+        return Err(Error::IO(std::io::Error::last_os_error()));
+    }
+    if mib_len != mib.len() {
+        return Err(Error::Unknown);
+    }
 
-    let mib = [OS_CTL_KERN, OS_KERN_BOOTTIME];
+    let mut bt = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
     let mut size: libc::size_t = size_of_val(&bt) as libc::size_t;
     let ret = unsafe {
-        // SAFETY: `mib` is a valid 2-element array. `bt` is a valid `timeval`
-        // passed by reference. `sysctl` writes at most `size` bytes into `bt`.
+        // SAFETY: `mib` was resolved from the kern.boottime sysctl name. `bt`
+        // is a valid timespec passed by reference, and `sysctl` writes at most
+        // `size` bytes into it.
         libc::sysctl(
             mib.as_ptr(),
             2,
-            &mut bt as *mut libc::timeval as *mut libc::c_void,
+            &mut bt as *mut libc::timespec as *mut libc::c_void,
             &mut size,
             null_mut(),
             0,
@@ -167,7 +174,38 @@ pub fn boottime() -> Result<libc::timeval, Error> {
     };
     if ret == -1 {
         Err(Error::IO(std::io::Error::last_os_error()))
+    } else if size != size_of_val(&bt) {
+        Err(Error::Unknown)
     } else {
-        Ok(bt)
+        timespec_to_timeval(bt)
+    }
+}
+
+fn timespec_to_timeval(bt: libc::timespec) -> Result<libc::timeval, Error> {
+    if !(0..1_000_000_000).contains(&bt.tv_nsec) {
+        return Err(Error::Unknown);
+    }
+
+    Ok(libc::timeval {
+        tv_sec: bt.tv_sec,
+        tv_usec: libc::suseconds_t::try_from(bt.tv_nsec / 1_000).map_err(|_| Error::Unknown)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::timespec_to_timeval;
+
+    #[test]
+    fn boottime_converts_nanoseconds_to_microseconds() {
+        let Ok(value) = timespec_to_timeval(libc::timespec {
+            tv_sec: 1_000,
+            tv_nsec: 500_800_000,
+        }) else {
+            panic!("valid boot time was rejected");
+        };
+
+        assert_eq!(value.tv_sec, 1_000);
+        assert_eq!(value.tv_usec, 500_800);
     }
 }

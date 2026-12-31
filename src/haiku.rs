@@ -95,24 +95,44 @@ pub fn hostname() -> Result<String, Error> {
 
 /// Get system boottime.
 pub fn boottime() -> Result<libc::timeval, Error> {
-    let mut bt = libc::timeval {
-        tv_sec: 0,
-        tv_usec: 0,
-    };
-
-    // SAFETY: `get_system_info` writes a valid `system_info` struct when it returns
-    // `B_OK`. The boot_time field is in microseconds. `libc::time` returns the
-    // current time; subtraction is safe since we've already verified `now >= start`.
     unsafe {
         let mut sysinfo: libc::system_info = std::mem::zeroed();
         if libc::get_system_info(&mut sysinfo) == libc::B_OK {
             let mut now: libc::time_t = 0;
-            libc::time(&mut now);
-            bt.tv_sec = now - (sysinfo.boot_time / 1000000);
-            bt.tv_usec = (sysinfo.boot_time % 1000000) as libc::suseconds_t;
-            Ok(bt)
+            if libc::time(&mut now) == -1 {
+                return Err(Error::IO(std::io::Error::last_os_error()));
+            }
+            boottime_from_epoch(now, sysinfo.boot_time)
         } else {
             Err(Error::IO(std::io::Error::last_os_error()))
         }
+    }
+}
+
+fn boottime_from_epoch(now: libc::time_t, boot_time: i64) -> Result<libc::timeval, Error> {
+    let uptime_micros = i128::from(now) * 1_000_000 - i128::from(boot_time);
+    if uptime_micros < 0 {
+        return Err(Error::General("system boot time is in the future".into()));
+    }
+
+    Ok(libc::timeval {
+        tv_sec: libc::time_t::try_from(uptime_micros / 1_000_000).map_err(|_| Error::Unknown)?,
+        tv_usec: libc::suseconds_t::try_from(uptime_micros % 1_000_000)
+            .map_err(|_| Error::Unknown)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::boottime_from_epoch;
+
+    #[test]
+    fn boottime_uses_elapsed_microseconds() {
+        let Ok(value) = boottime_from_epoch(1_000, 500_800_000) else {
+            panic!("boot time conversion failed");
+        };
+
+        assert_eq!(value.tv_sec, 499);
+        assert_eq!(value.tv_usec, 200_000);
     }
 }

@@ -125,9 +125,7 @@ jobs:
           - { target: "i686-unknown-freebsd", cross: true }
           - { target: "x86_64-unknown-freebsd", cross: true }
           - { target: "x86_64-unknown-netbsd", cross: true }
-          # NOTE: openbsd cross-compilation is not yet available (no suitable Docker image)
-          # TODO: Re-enable when a suitable image becomes available
-          # - { target: "x86_64-unknown-openbsd", cross: true }
+          # OpenBSD tests run in a native VM in the bsd-test job below.
           # cross-rs has published images for these
           - { target: "x86_64-unknown-illumos", cross: true }
           - { target: "x86_64-pc-solaris", cross: true }
@@ -165,25 +163,68 @@ jobs:
           use-cross: ${{ matrix.info.cross }}
           cross-version: ${{ env.CROSS_VERSION }}
 
+  # Run BSD tests in native VMs because the tests read platform-specific system data.
+  bsd-test:
+    needs: pre-job
+    if: ${{ needs.pre-job.outputs.should_skip != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        info:
+          - { os: "freebsd", target: "x86_64-unknown-freebsd", release: "15.0" }
+          - { os: "netbsd", target: "x86_64-unknown-netbsd", release: "10.1" }
+          - { os: "openbsd", target: "x86_64-unknown-openbsd", release: "8" }
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+
+      - name: Run FreeBSD tests
+        if: ${{ matrix.info.os == 'freebsd' }}
+        uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b
+        with:
+          release: ${{ matrix.info.release }}
+          envs: "RUST_BACKTRACE CARGO_INCREMENTAL CARGO_PROFILE_DEV_DEBUG"
+          run: sh .github/scripts/bsd_tests.sh ${{ matrix.info.target }}
+
+      - name: Run NetBSD tests
+        if: ${{ matrix.info.os == 'netbsd' }}
+        uses: vmactions/netbsd-vm@5957cf330aef2e6ddc63c604364c99ce2e02b91d
+        with:
+          release: ${{ matrix.info.release }}
+          envs: "RUST_BACKTRACE CARGO_INCREMENTAL CARGO_PROFILE_DEV_DEBUG"
+          run: sh .github/scripts/bsd_tests.sh ${{ matrix.info.target }}
+
+      - name: Run OpenBSD tests
+        if: ${{ matrix.info.os == 'openbsd' }}
+        uses: vmactions/openbsd-vm@f1ca8bc8ecc5b6ef7218e5b914836e067e1546d3
+        with:
+          release: ${{ matrix.info.release }}
+          envs: "RUST_BACKTRACE CARGO_INCREMENTAL CARGO_PROFILE_DEV_DEBUG"
+          run: sh .github/scripts/bsd_tests.sh ${{ matrix.info.target }}
+
   # Final completion job.
   completion:
     name: "CI Pass Check"
-    needs: [supported, cross-check]
-    if: ${{ always() && (needs.supported.result != 'skipped' || needs.cross-check.result != 'skipped') }}
+    needs: [supported, cross-check, bsd-test]
+    if: ${{ always() && (needs.supported.result != 'skipped' || needs.cross-check.result != 'skipped' || needs.bsd-test.result != 'skipped') }}
     runs-on: "ubuntu-24.04"
     steps:
       - name: CI Passed
-        if: ${{ (needs.supported.result == 'success' || needs.supported.result == 'skipped') && (needs.cross-check.result == 'success' || needs.cross-check.result == 'skipped') }}
+        if: ${{ (needs.supported.result == 'success' || needs.supported.result == 'skipped') && (needs.cross-check.result == 'success' || needs.cross-check.result == 'skipped') && (needs.bsd-test.result == 'success' || needs.bsd-test.result == 'skipped') }}
         run: echo "CI workflow completed successfully."
 
       - name: CI Failed
-        if: ${{ needs.supported.result == 'failure' || needs.cross-check.result == 'failure' }}
+        if: ${{ needs.supported.result == 'failure' || needs.cross-check.result == 'failure' || needs.bsd-test.result == 'failure' }}
         run: |
           echo "CI workflow failed.";
           exit 1;
 
       - name: CI Cancelled
-        if: ${{ needs.supported.result == 'cancelled' || needs.cross-check.result == 'cancelled' }}
+        if: ${{ needs.supported.result == 'cancelled' || needs.cross-check.result == 'cancelled' || needs.bsd-test.result == 'cancelled' }}
         run: |
           echo "CI workflow was cancelled.";
           exit 1;

@@ -41,4 +41,7 @@ fn main() {
         _ => panic!("unsupported system: {}", target_os),
     };
     builder.compile("info");
+    if target_os == "netbsd" {
+        println!("cargo:rustc-link-lib=kvm");
+    }
 }
