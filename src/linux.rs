@@ -44,7 +44,7 @@ pub fn cpu_speed() -> Result<u64, Error> {
     let mut s = String::new();
     File::open("/proc/cpuinfo")?.read_to_string(&mut s)?;
 
-    parse_cpu_speed(&s)
+    parse_cpu_speed(&s).or_else(|_| cpu_speed_from_sysfs())
 }
 
 fn parse_cpu_speed(input: &str) -> Result<u64, Error> {
@@ -55,6 +55,42 @@ fn parse_cpu_speed(input: &str) -> Result<u64, Error> {
         .and_then(|val| val.replace("MHz", "").trim().parse::<f64>().ok())
         .map(|speed| speed as u64)
         .ok_or(Error::Unknown)
+}
+
+fn cpu_speed_from_sysfs() -> Result<u64, Error> {
+    const CPU_FREQUENCY_PATHS: [&str; 4] = [
+        "/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq",
+        "/sys/devices/system/cpu/cpufreq/policy0/cpuinfo_max_freq",
+        "/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq",
+        "/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq",
+    ];
+
+    for path in CPU_FREQUENCY_PATHS {
+        let mut input = String::new();
+        match File::open(path) {
+            Ok(mut file) => {
+                file.read_to_string(&mut input)?;
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(Error::IO(error)),
+        }
+
+        if let Ok(speed) = parse_sysfs_cpu_speed(&input) {
+            return Ok(speed);
+        }
+    }
+
+    Err(Error::Unknown)
+}
+
+fn parse_sysfs_cpu_speed(input: &str) -> Result<u64, Error> {
+    let frequency_khz = input.trim().parse::<u64>().map_err(|_| Error::Unknown)?;
+    let frequency_mhz = frequency_khz / 1000;
+    if frequency_mhz == 0 {
+        Err(Error::Unknown)
+    } else {
+        Ok(frequency_mhz)
+    }
 }
 
 /// Get system load average value.
@@ -174,7 +210,7 @@ fn parse_uptime(input: &str) -> Result<libc::timeval, Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_cpu_speed, parse_loadavg, parse_uptime};
+    use super::{parse_cpu_speed, parse_loadavg, parse_sysfs_cpu_speed, parse_uptime};
 
     #[test]
     fn parse_loadavg_accepts_three_values_and_trailing_fields() {
@@ -213,5 +249,12 @@ mod tests {
     fn parse_cpu_speed_does_not_use_bogomips() {
         assert!(parse_cpu_speed("BogoMIPS : 4000\n").is_err());
         assert_eq!(parse_cpu_speed("cpu MHz\t: 2400.00\n").ok(), Some(2400));
+    }
+
+    #[test]
+    fn parse_sysfs_cpu_speed_converts_kilohertz_to_megahertz() {
+        assert_eq!(parse_sysfs_cpu_speed("2400000\n").ok(), Some(2400));
+        assert!(parse_sysfs_cpu_speed("0\n").is_err());
+        assert!(parse_sysfs_cpu_speed("invalid\n").is_err());
     }
 }

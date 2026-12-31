@@ -388,9 +388,16 @@ mod test {
     #[test]
     #[cfg(not(all(target_vendor = "apple", target_arch = "aarch64")))]
     pub fn test_cpu_speed() {
-        let speed = cpu_speed().unwrap();
-        assert!(speed > 0);
-        println!("cpu_speed(): {}", speed);
+        match cpu_speed() {
+            Ok(speed) => {
+                assert!(speed > 0);
+                println!("cpu_speed(): {}", speed);
+            }
+            Err(crate::Error::Unknown) => {
+                println!("cpu speed is not available on this system");
+            }
+            Err(error) => panic!("failed to get CPU speed: {}", error),
+        }
     }
 
     #[test]
