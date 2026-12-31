@@ -90,16 +90,22 @@ pub struct LoadAvg {
 #[repr(C)]
 #[derive(Debug)]
 pub struct MemInfo {
-    /// Total physical memory.
+    /// Total physical memory in kibibytes (KiB).
     pub total: u64,
+    /// Free physical memory in KiB.
     pub free: u64,
+    /// Estimated available physical memory in KiB. Zero means the platform
+    /// does not provide this value.
     pub avail: u64,
 
+    /// Buffer memory in KiB.
     pub buffers: u64,
+    /// Cached memory in KiB.
     pub cached: u64,
 
-    /// Total swap memory.
+    /// Total swap memory in KiB.
     pub swap_total: u64,
+    /// Free swap memory in KiB.
     pub swap_free: u64,
 }
 
@@ -182,7 +188,9 @@ impl LinuxOSReleaseInfo {
 #[repr(C)]
 #[derive(Debug)]
 pub struct DiskInfo {
+    /// Total disk space in kibibytes (KiB).
     pub total: u64,
+    /// Free disk space in KiB.
     pub free: u64,
 }
 
@@ -250,6 +258,38 @@ impl From<Box<dyn std::error::Error>> for Error {
     fn from(e: Box<dyn std::error::Error>) -> Error {
         Error::General(e.to_string())
     }
+}
+
+#[cfg(unix)]
+pub(crate) fn get_hostname() -> Result<String, Error> {
+    const HOSTNAME_BUFFER_FALLBACK: usize = 255;
+
+    // SAFETY: `sysconf` takes a scalar name and does not dereference pointers.
+    let requested_size = unsafe { libc::sysconf(libc::_SC_HOST_NAME_MAX) };
+    let buffer_size = if requested_size > 0 {
+        usize::try_from(requested_size).map_err(|_| Error::Unknown)?
+    } else {
+        HOSTNAME_BUFFER_FALLBACK
+    };
+
+    let mut buffer = Vec::new();
+    buffer
+        .try_reserve_exact(buffer_size)
+        .map_err(|error| Error::General(error.to_string()))?;
+    buffer.resize(buffer_size, 0);
+
+    // SAFETY: The buffer is initialized and its pointer is valid for `buffer.len()` bytes.
+    if unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len()) } != 0 {
+        return Err(Error::IO(io::Error::last_os_error()));
+    }
+
+    let hostname_len = buffer
+        .iter()
+        .position(|byte| *byte == 0)
+        .ok_or_else(|| Error::General("hostname exceeds the available buffer".into()))?;
+
+    String::from_utf8(buffer[..hostname_len].to_vec())
+        .map_err(|error| Error::General(error.to_string()))
 }
 
 /// Get the os release note of Linux.

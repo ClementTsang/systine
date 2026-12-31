@@ -82,15 +82,20 @@ unsigned int get_cpu_num(void) {
 	return num;
 }
 
-uint64_t get_cpu_speed(void) {
-	uint64_t speed;
+int32_t get_cpu_speed(uint64_t *speed) {
+	uint64_t frequency = 0;
 	size_t len;
 
-	len = sizeof(speed);
-	sysctlbyname("hw.cpufrequency", &speed, &len, NULL, 0);
-	speed /= 1000000;
+	if (speed == NULL)
+		return -1;
 
-	return speed;
+	len = sizeof(frequency);
+	if (sysctlbyname("hw.cpufrequency", &frequency, &len, NULL, 0) == -1 ||
+	    len != sizeof(frequency))
+		return -1;
+
+	*speed = frequency / 1000000;
+	return 0;
 }
 
 uint64_t get_proc_total(void) {
@@ -106,40 +111,46 @@ uint64_t get_proc_total(void) {
 	return (uint64_t)(len / sizeof(struct kinfo_proc));
 }
 
-MemInfo get_mem_info(void) {
-	static unsigned long long size = 0;
+int32_t get_mem_info(MemInfo *mi) {
+	unsigned long long size = 0;
 	size_t len;
 	int mib[2];
-	vm_statistics_data_t vm_stat;
-	struct xsw_usage swap_info;
+	vm_statistics_data_t vm_stat = {0};
+	struct xsw_usage swap_info = {0};
 	mach_msg_type_number_t count = HOST_VM_INFO_COUNT;
-	MemInfo mi;
+	kern_return_t status;
 
-	if (size == 0) {
-		mib[0] = CTL_HW;
-		mib[1] = HW_MEMSIZE;
-		len = sizeof(size);
-		sysctl(mib, 2, &size, &len, NULL, 0);
-		size /= 1024;
-	}
+	if (mi == NULL)
+		return -1;
+
+	memset(mi, 0, sizeof(*mi));
+	mib[0] = CTL_HW;
+	mib[1] = HW_MEMSIZE;
+	len = sizeof(size);
+	if (sysctl(mib, 2, &size, &len, NULL, 0) == -1 || len != sizeof(size))
+		return -1;
 
 	mib[0] = CTL_VM;
-  	mib[1] = VM_SWAPUSAGE;
+	mib[1] = VM_SWAPUSAGE;
 	len = sizeof(swap_info);
-	sysctl(mib, 2 , &swap_info, &len, NULL, 0);
+	if (sysctl(mib, 2, &swap_info, &len, NULL, 0) == -1 ||
+	    len != sizeof(swap_info))
+		return -1;
 
-	host_statistics(mach_host_self(), HOST_VM_INFO,
-				(host_info_t)&vm_stat, &count);
+	status = host_statistics(mach_host_self(), HOST_VM_INFO,
+				 (host_info_t)&vm_stat, &count);
+	if (status != KERN_SUCCESS || count < HOST_VM_INFO_COUNT)
+		return -1;
 
-	mi.total       = size;
-	mi.avail       = (vm_stat.free_count + vm_stat.inactive_count) * PAGE_SIZE / 1024;
-	mi.free        = (vm_stat.free_count - vm_stat.speculative_count) * PAGE_SIZE / 1024;
-	mi.buffers     = 0;
-	mi.cached      = 0;
-	mi.swap_total  = swap_info.xsu_total / 1024;
-	mi.swap_free   = swap_info.xsu_avail / 1024;
+	mi->total = size / 1024;
+	mi->avail = ((uint64_t)vm_stat.free_count + vm_stat.inactive_count) *
+		    PAGE_SIZE / 1024;
+	mi->free = ((uint64_t)vm_stat.free_count - vm_stat.speculative_count) *
+		   PAGE_SIZE / 1024;
+	mi->swap_total = swap_info.xsu_total / 1024;
+	mi->swap_free = swap_info.xsu_avail / 1024;
 
-	return mi;
+	return 0;
 }
 
 DiskInfo get_disk_info(void) {
@@ -148,11 +159,7 @@ DiskInfo get_disk_info(void) {
 	const char **vfslist;
 	char *str;
 	size_t i, mntsize;
-	size_t used, availblks;
-	const double reported_units = 1e9;
-	float pct;
-	float most_full = 0.0;
-	double toru, dtotal = 0.0, dfree = 0.0;
+	double dtotal = 0.0, dfree = 0.0;
 
 	str = makenetvfslist();
 	vfslist = makevfslist(str);
@@ -163,21 +170,14 @@ DiskInfo get_disk_info(void) {
 
 	for (i = 0; i < mntsize; i++) {
 		if ((mntbuf[i].f_flags & MNT_IGNORE) == 0) {
-			used = mntbuf[i].f_blocks - mntbuf[i].f_bfree;
-			availblks = mntbuf[i].f_bavail + used;
-			pct = (availblks == 0 ? 100.0 :
-			       (double)used / (double)availblks * 100.0);
-			if (pct > most_full)
-				most_full = pct;
-			toru = reported_units / mntbuf[i].f_bsize;
-			dtotal += mntbuf[i].f_blocks / toru;
-			dfree += mntbuf[i].f_bavail / toru;
+			dtotal += (double)mntbuf[i].f_blocks * mntbuf[i].f_bsize;
+			dfree += (double)mntbuf[i].f_bavail * mntbuf[i].f_bsize;
 		}
 	}
 
 	free(vfslist);
-	di.total = dtotal * 1000000;
-	di.free = dfree * 1000000;
+	di.total = (uint64_t)(dtotal / 1024.0);
+	di.free = (uint64_t)(dfree / 1024.0);
 	return di;
 }
 

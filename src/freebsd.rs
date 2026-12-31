@@ -122,26 +122,7 @@ pub fn disk_info() -> Result<DiskInfo, Error> {
 
 /// Get hostname.
 pub fn hostname() -> Result<String, Error> {
-    // SAFETY: `sysconf(_SC_HOST_NAME_MAX)` provides a valid buffer size.
-    // `gethostname` writes at most `buf_size` bytes into the buffer.
-    // `strnlen` reads up to `buf_size` bytes, and the buffer is truncated
-    // to the actual string length before converting to a CString.
-    let buf_size = unsafe { libc::sysconf(libc::_SC_HOST_NAME_MAX) as usize };
-    let mut buf = Vec::<u8>::with_capacity(buf_size + 1);
-    let ret = unsafe { libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf_size) };
-    if ret < 0 {
-        return Err(Error::IO(std::io::Error::last_os_error()));
-    }
-    let hostname_len = unsafe { libc::strnlen(buf.as_ptr() as *const libc::c_char, buf_size) };
-    // SAFETY: `hostname_len` is validated by `strnlen` to be <= `buf_size`,
-    // so setting the vec length is safe and will not cause out-of-bounds access.
-    unsafe {
-        buf.set_len(hostname_len);
-    }
-    ffi::CString::new(buf)
-        .ok()
-        .and_then(|cstr| cstr.into_string().ok())
-        .ok_or(Error::Unknown)
+    crate::get_hostname()
 }
 
 /// Get system boottime.

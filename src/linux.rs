@@ -1,7 +1,6 @@
 //! Linux implementation.
 
 use std::collections::HashMap;
-use std::ffi;
 use std::fs::File;
 use std::io::{self, Read};
 
@@ -45,14 +44,13 @@ pub fn cpu_speed() -> Result<u64, Error> {
     let mut s = String::new();
     File::open("/proc/cpuinfo")?.read_to_string(&mut s)?;
 
-    let find_cpu_mhz = s.split('\n').find(|line| {
-        line.starts_with("cpu MHz\t")
-            || line.starts_with("BogoMIPS")
-            || line.starts_with("clock\t")
-            || line.starts_with("bogomips per cpu")
-    });
+    parse_cpu_speed(&s)
+}
 
-    find_cpu_mhz
+fn parse_cpu_speed(input: &str) -> Result<u64, Error> {
+    input
+        .lines()
+        .find(|line| line.starts_with("cpu MHz\t") || line.starts_with("clock\t"))
         .and_then(|line| line.split(':').next_back())
         .and_then(|val| val.replace("MHz", "").trim().parse::<f64>().ok())
         .map(|speed| speed as u64)
@@ -140,60 +138,43 @@ pub fn disk_info() -> Result<DiskInfo, Error> {
 
 /// Get hostname.
 pub fn hostname() -> Result<String, Error> {
-    // SAFETY: `sysconf(_SC_HOST_NAME_MAX)` provides a valid buffer size.
-    // `gethostname` writes at most `buf_size` bytes into the buffer.
-    // `strnlen` reads up to `buf_size` bytes, and the buffer is truncated
-    // to the actual string length before converting to a CString.
-    unsafe {
-        let buf_size = libc::sysconf(libc::_SC_HOST_NAME_MAX) as usize;
-        let mut buf = Vec::<u8>::with_capacity(buf_size + 1);
-        if libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf_size) < 0 {
-            return Err(Error::IO(io::Error::last_os_error()));
-        }
-        let hostname_len = libc::strnlen(buf.as_ptr() as *const libc::c_char, buf_size);
-        buf.set_len(hostname_len);
-        Ok(ffi::CString::new(buf)
-            .expect("hostname contains invalid data")
-            .into_string()
-            .expect("hostname is not valid UTF-8"))
-    }
+    crate::get_hostname()
 }
 
 /// Get system boottime.
 pub fn boottime() -> Result<libc::timeval, Error> {
-    let mut bt = libc::timeval {
-        tv_sec: 0,
-        tv_usec: 0,
-    };
-
     let mut s = String::new();
     File::open("/proc/uptime")?.read_to_string(&mut s)?;
-    let secs: Vec<f64> = s
-        .trim()
-        .split(' ')
-        .take(2)
-        .map(|val| {
-            val.parse::<f64>()
-                .expect("uptime should be valid f64 values")
-        })
-        .collect();
-    #[cfg_attr(
-        any(target_env = "musl"),
-        expect(
-            deprecated,
-            reason = "libc::time_t and libc::suseconds_t are deprecated in libc 0.2 because musl 1.2.0 changes them to 64-bit; libc::timeval fields must remain compatible with the C struct layout"
-        )
-    )]
+    parse_uptime(&s)
+}
+
+fn parse_uptime(input: &str) -> Result<libc::timeval, Error> {
+    let uptime = input.split_whitespace().next().ok_or(Error::Unknown)?;
+    let (seconds, fractional_seconds) = uptime.split_once('.').unwrap_or((uptime, ""));
+    if seconds.is_empty()
+        || !seconds.bytes().all(|byte| byte.is_ascii_digit())
+        || !fractional_seconds.bytes().all(|byte| byte.is_ascii_digit())
     {
-        bt.tv_sec = secs[0] as libc::time_t;
-        bt.tv_usec = secs[1] as libc::suseconds_t;
+        return Err(Error::Unknown);
     }
-    Ok(bt)
+
+    let tv_sec = seconds
+        .parse::<libc::time_t>()
+        .map_err(|_| Error::Unknown)?;
+    let mut fractional_microseconds: String = fractional_seconds.chars().take(6).collect();
+    while fractional_microseconds.len() < 6 {
+        fractional_microseconds.push('0');
+    }
+    let tv_usec = fractional_microseconds
+        .parse::<libc::suseconds_t>()
+        .map_err(|_| Error::Unknown)?;
+
+    Ok(libc::timeval { tv_sec, tv_usec })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::parse_loadavg;
+    use super::{parse_cpu_speed, parse_loadavg, parse_uptime};
 
     #[test]
     fn parse_loadavg_accepts_three_values_and_trailing_fields() {
@@ -210,5 +191,27 @@ mod tests {
     fn parse_loadavg_rejects_missing_or_invalid_values() {
         assert!(parse_loadavg("1.0 2.0").is_err());
         assert!(parse_loadavg("1.0 invalid 3.0").is_err());
+    }
+
+    #[test]
+    fn parse_uptime_uses_fractional_uptime_for_microseconds() {
+        let Ok(value) = parse_uptime("123.45 900.00\n") else {
+            panic!("valid uptime input was rejected");
+        };
+
+        assert_eq!(value.tv_sec, 123);
+        assert_eq!(value.tv_usec, 450_000);
+    }
+
+    #[test]
+    fn parse_uptime_rejects_missing_or_invalid_values() {
+        assert!(parse_uptime("").is_err());
+        assert!(parse_uptime("123.invalid 9").is_err());
+    }
+
+    #[test]
+    fn parse_cpu_speed_does_not_use_bogomips() {
+        assert!(parse_cpu_speed("BogoMIPS : 4000\n").is_err());
+        assert_eq!(parse_cpu_speed("cpu MHz\t: 2400.00\n").ok(), Some(2400));
     }
 }
