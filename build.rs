@@ -11,7 +11,7 @@ fn main() {
 
     let mut builder = cc::Build::new();
     match target_os {
-        "linux" | "android" | "androideabi" => builder.file("c/linux.c"),
+        "linux" | "android" | "androideabi" => return,
         "illumos" | "solaris" => {
             println!("cargo:rustc-link-lib=kstat");
             return;
