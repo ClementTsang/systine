@@ -158,8 +158,8 @@ int32_t get_disk_info_bsd(DiskInfo *di) {
 		dfree += sf->f_bfree * sf->f_bsize;
 	}
 
-	di->total = dtotal / 1000;
-	di->free = dfree / 1000;
+	di->total = dtotal / 1024;
+	di->free = dfree / 1024;
 	res = 0;
 
 fail:

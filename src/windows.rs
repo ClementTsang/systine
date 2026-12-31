@@ -41,9 +41,16 @@ pub fn cpu_num() -> Result<u32, Error> {
 ///
 /// Such as 2500, that is 2500 MHz.
 pub fn cpu_speed() -> Result<u64, Error> {
-    // SAFETY: `get_cpu_speed` is a C helper compiled via build.rs that returns
-    // the CPU speed in MHz, or 0 on failure.
-    unsafe { Ok(c_helpers::get_cpu_speed()) }
+    let mut speed = 0;
+    // SAFETY: The C helper writes to this valid output pointer on success.
+    let status = unsafe { c_helpers::get_cpu_speed(&mut speed) };
+    if status != 0 {
+        Err(Error::General(format!(
+            "Windows CPU speed query failed with status {status:#x}"
+        )))
+    } else {
+        Ok(speed)
+    }
 }
 
 /// Get system load average value.

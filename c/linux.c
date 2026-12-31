@@ -116,8 +116,8 @@ DiskInfo get_disk_info(void) {
 	fclose(mounts);
 
 	DFcleanup(DFhashvector);
-	di.total = dtotal / 1000;
-	di.free = dfree / 1000;
+	di.total = dtotal / 1024;
+	di.free = dfree / 1024;
 	
 	return di;
 }

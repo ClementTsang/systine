@@ -23,17 +23,17 @@ fn main() {
     println!("load: {} {} {}", load.one, load.five, load.fifteen);
     let mem = mem_info().expect("failed to get memory info");
     println!(
-        "mem: total {} KB, free {} KB, avail {} KB, buffers {} KB, cached {} KB",
+        "mem: total {} KiB, free {} KiB, avail {} KiB, buffers {} KiB, cached {} KiB",
         mem.total, mem.free, mem.avail, mem.buffers, mem.cached
     );
     println!(
-        "swap: total {} KB, free {} KB",
+        "swap: total {} KiB, free {} KiB",
         mem.swap_total, mem.swap_free
     );
     #[cfg(not(target_os = "solaris"))]
     {
         let disk = disk_info().expect("failed to get disk info");
-        println!("disk: total {} KB, free {} KB", disk.total, disk.free);
+        println!("disk: total {} KiB, free {} KiB", disk.total, disk.free);
     }
     println!("hostname: {}", hostname().expect("failed to get hostname"));
     #[cfg(not(target_os = "windows"))]

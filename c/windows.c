@@ -64,25 +64,48 @@ typedef struct _PROCESSOR_POWER_INFORMATION
 	ULONG CurrentIdleState;
 } PROCESSOR_POWER_INFORMATION;
 
-uint64_t get_cpu_speed(void)
+int32_t get_cpu_speed(uint64_t *speed)
 {
 	unsigned int num = get_cpu_num();
-	unsigned int power_info_len = num * sizeof(PROCESSOR_POWER_INFORMATION);
-	PROCESSOR_POWER_INFORMATION *power_info = malloc(power_info_len);
+	size_t power_info_len;
+	PROCESSOR_POWER_INFORMATION *power_info;
+	LONG status;
 
-	CallNtPowerInformation(ProcessorInformation, NULL, 0, power_info, power_info_len);
+	if (speed == NULL)
+		return -1;
+	*speed = 0;
+	if (num == 0 || (size_t)num > SIZE_MAX / sizeof(*power_info))
+		return -1;
 
-	uint64_t speed = 0;
+	power_info_len = (size_t)num * sizeof(*power_info);
+	if (power_info_len > UINT32_MAX)
+		return -1;
+	power_info = calloc(num, sizeof(*power_info));
+	if (power_info == NULL)
+		return -1;
+
+	status = CallNtPowerInformation(ProcessorInformation, NULL, 0, power_info,
+					(ULONG)power_info_len);
+	if (status != 0)
+	{
+		free(power_info);
+		return (int32_t)status;
+	}
+
+	uint64_t max_speed = 0;
 	for (unsigned int i = 0; i < num; i++)
 	{
-		if (speed < power_info[i].MaxMhz)
+		if (max_speed < power_info[i].MaxMhz)
 		{
-			speed = power_info[i].MaxMhz;
+			max_speed = power_info[i].MaxMhz;
 		}
 	}
 
 	free(power_info);
-	return speed;
+	if (max_speed == 0)
+		return -1;
+	*speed = max_speed;
+	return 0;
 }
 
 LoadAvg get_loadavg(void)
@@ -121,7 +144,7 @@ MemInfo get_mem_info(void)
 	if (GlobalMemoryStatusEx(&stat))
 	{
 		mi.total = stat.ullTotalPhys / 1024;
-		mi.avail = 0;
+		mi.avail = stat.ullAvailPhys / 1024;
 		mi.free = stat.ullAvailPhys / 1024;
 		mi.cached = 0;
 		mi.buffers = 0;

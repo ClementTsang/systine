@@ -31,7 +31,11 @@ unsafe extern "C" {
             target_vendor = "apple",
             not(any(target_arch = "aarch64", target_arch = "arm"))
         ),
-        target_os = "windows",
+        target_os = "windows"
+    ))]
+    pub fn get_cpu_speed(speed: &mut u64) -> i32;
+
+    #[cfg(any(
         target_os = "freebsd",
         target_os = "openbsd",
         target_os = "netbsd",
@@ -52,8 +56,11 @@ unsafe extern "C" {
     ))]
     pub fn get_proc_total() -> u64;
 
-    #[cfg(any(target_vendor = "apple", target_os = "windows", target_os = "haiku"))]
+    #[cfg(any(target_os = "windows", target_os = "haiku"))]
     pub fn get_mem_info() -> super::MemInfo;
+
+    #[cfg(target_vendor = "apple")]
+    pub fn get_mem_info(mi: &mut super::MemInfo) -> i32;
 
     #[cfg(any(target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
     pub fn get_mem_info_bsd(mi: &mut super::MemInfo) -> i32;
