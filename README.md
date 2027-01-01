@@ -5,9 +5,8 @@
 
 Get system information in Rust.
 
-A fork of [`sys-info`](https://github.com/FillZpp/sys-info-rs). Supports Linux, Mac OS X, illumos, Solaris, FreeBSD,
-OpenBSD, NetBSD and Windows, though note this fork will primarily focus on illumos, Solaris, and OpenBSD for use with
-[bottom](https://github.com/ClementTsang/bottom).
+A fork of [`sys-info`](https://github.com/FillZpp/sys-info-rs). Supports Haiku OS, illumos, Solaris, and
+OpenBSD, primarily for use with [bottom](https://github.com/ClementTsang/bottom).
 
 Thanks to all who worked on the original crate!
 
@@ -19,6 +18,9 @@ Add this to `Cargo.toml`:
 [dependencies]
 systine = "0.10.0"
 ```
+
+Note that for if [sysinfo](https://github.com/GuillaumeGomez/sysinfo) already provides support for that
+OS, frankly, it's probably better to just use that instead.
 
 ## Licensing
 

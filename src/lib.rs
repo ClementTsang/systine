@@ -1,61 +1,36 @@
 //! # Introduction
 //! This crate focuses on getting system information.
 //!
-//! It supports Linux, macOS (Darwin), Windows, FreeBSD, OpenBSD, NetBSD,
-//! Solaris, Illumos, and Haiku.
+//! It supports OpenBSD, Solaris, Illumos, and Haiku.
 
 use std::fmt;
-use std::fs::File;
-use std::io::{self, Read};
+use std::io;
 
 mod c_helpers;
-#[cfg(target_vendor = "apple")]
-mod darwin;
-#[cfg(target_os = "freebsd")]
-mod freebsd;
 #[cfg(target_os = "haiku")]
 mod haiku;
 #[cfg(target_os = "illumos")]
 mod illumos;
-#[cfg(target_os = "linux")]
-mod linux;
-#[cfg(target_os = "netbsd")]
-mod netbsd;
 #[cfg(target_os = "openbsd")]
 mod openbsd;
 #[cfg(target_os = "solaris")]
 mod solaris;
-#[cfg(target_os = "windows")]
-mod windows;
+#[cfg(not(any(
+    target_os = "haiku",
+    target_os = "illumos",
+    target_os = "openbsd",
+    target_os = "solaris"
+)))]
+mod unsupported;
 
 // Re-export platform functions at crate root.
 
-#[cfg(target_vendor = "apple")]
-pub use darwin::{
-    boottime, cpu_num, cpu_speed, disk_info, hostname, loadavg, mem_info, os_release, os_type,
-    proc_total,
-};
-#[cfg(target_os = "freebsd")]
-pub use freebsd::{
-    boottime, cpu_num, cpu_speed, disk_info, hostname, loadavg, mem_info, os_release, os_type,
-    proc_total,
-};
 #[cfg(target_os = "haiku")]
 pub use haiku::{
     boottime, cpu_num, cpu_speed, disk_info, hostname, mem_info, os_release, os_type, proc_total,
 };
 #[cfg(target_os = "illumos")]
 pub use illumos::{
-    boottime, cpu_num, cpu_speed, disk_info, hostname, loadavg, mem_info, os_release, os_type,
-    proc_total,
-};
-#[cfg(target_os = "linux")]
-pub use linux::{
-    boottime, cpu_num, cpu_speed, disk_info, hostname, loadavg, mem_info, os_release, os_type,
-    proc_total,
-};
-#[cfg(target_os = "netbsd")]
-pub use netbsd::{
     boottime, cpu_num, cpu_speed, disk_info, hostname, loadavg, mem_info, os_release, os_type,
     proc_total,
 };
@@ -69,8 +44,23 @@ pub use solaris::{
     boottime, cpu_num, cpu_speed, disk_info, hostname, loadavg, mem_info, os_release, os_type,
     proc_total,
 };
-#[cfg(target_os = "windows")]
-pub use windows::{
+#[cfg(all(
+    not(any(
+        target_os = "haiku",
+        target_os = "illumos",
+        target_os = "openbsd",
+        target_os = "solaris"
+    )),
+    unix
+))]
+pub use unsupported::boottime;
+#[cfg(not(any(
+    target_os = "haiku",
+    target_os = "illumos",
+    target_os = "openbsd",
+    target_os = "solaris"
+)))]
+pub use unsupported::{
     cpu_num, cpu_speed, disk_info, hostname, loadavg, mem_info, os_release, os_type, proc_total,
 };
 
@@ -107,81 +97,6 @@ pub struct MemInfo {
     pub swap_total: u64,
     /// Free swap memory in KiB.
     pub swap_free: u64,
-}
-
-/// The os release info of Linux.
-///
-/// See [man os-release](https://www.freedesktop.org/software/systemd/man/os-release.html).
-#[derive(Debug, Default)]
-pub struct LinuxOSReleaseInfo {
-    /// A lower-case string (no spaces or other characters outside of 0–9, a–z, ".", "_" and "-")
-    /// identifying the operating system, excluding any version information and suitable for
-    /// processing by scripts or usage in generated filenames.
-    pub id: Option<String>,
-    /// A space-separated list of operating system identifiers.
-    pub id_like: Option<String>,
-    /// A string identifying the operating system, without a version component.
-    pub name: Option<String>,
-    /// A pretty operating system name suitable for presentation to the user.
-    pub pretty_name: Option<String>,
-    /// A string identifying the operating system version.
-    pub version: Option<String>,
-    /// A lower-case string identifying the operating system version.
-    pub version_id: Option<String>,
-    /// A lower-case string identifying the operating system release code name.
-    pub version_codename: Option<String>,
-    /// A suggested presentation color for the operating system name.
-    pub ansi_color: Option<String>,
-    /// An icon name for the operating system.
-    pub logo: Option<String>,
-    /// A CPE name for the operating system.
-    pub cpe_name: Option<String>,
-    /// A string uniquely identifying the system image.
-    pub build_id: Option<String>,
-    /// A string identifying a specific variant or edition.
-    pub variant: Option<String>,
-    /// A lower-case string identifying a specific variant or edition.
-    pub variant_id: Option<String>,
-    /// The homepage URL.
-    pub home_url: Option<String>,
-    /// The documentation URL.
-    pub documentation_url: Option<String>,
-    /// The support URL.
-    pub support_url: Option<String>,
-    /// The bug report URL.
-    pub bug_report_url: Option<String>,
-    /// The privacy policy URL.
-    pub privacy_policy_url: Option<String>,
-}
-
-macro_rules! os_release_defaults {
-    (
-        $(
-            $(#[$meta:meta])*
-            $vis:vis fn $field:ident => $default:literal
-        )*
-    ) => {
-        $(
-            $(#[$meta])*
-            $vis fn $field(&self) -> &str {
-                match self.$field.as_ref() {
-                    Some(value) => value,
-                    None => $default,
-                }
-            }
-        )*
-    }
-}
-
-impl LinuxOSReleaseInfo {
-    os_release_defaults!(
-        /// Returns the value of `self.id` or, if `None`, "linux" (the default value).
-        pub fn id => "linux"
-        /// Returns the value of `self.name` or, if `None`, "Linux" (the default value).
-        pub fn name => "Linux"
-        /// Returns the value of `self.pretty_name` or, if `None`, "Linux" (the default value).
-        pub fn pretty_name => "Linux"
-    );
 }
 
 /// Disk information.
@@ -260,7 +175,15 @@ impl From<Box<dyn std::error::Error>> for Error {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(
+    unix,
+    any(
+        target_os = "haiku",
+        target_os = "illumos",
+        target_os = "openbsd",
+        target_os = "solaris"
+    )
+))]
 pub(crate) fn get_hostname() -> Result<String, Error> {
     const HOSTNAME_BUFFER_FALLBACK: usize = 255;
 
@@ -292,77 +215,24 @@ pub(crate) fn get_hostname() -> Result<String, Error> {
         .map_err(|error| Error::General(error.to_string()))
 }
 
-/// Get the os release note of Linux.
-///
-/// Information in /etc/os-release, such as name and version of distribution.
-///
-/// See `LinuxOSReleaseInfo` for more documentation.
-pub fn linux_os_release() -> Result<LinuxOSReleaseInfo, Error> {
-    if !cfg!(target_os = "linux") {
-        return Err(Error::UnsupportedSystem);
-    }
-
-    let mut s = String::new();
-    File::open("/etc/os-release")?.read_to_string(&mut s)?;
-
-    let mut info: LinuxOSReleaseInfo = Default::default();
-    for l in s.split('\n') {
-        if let Some((key, value)) = parse_line_for_linux_os_release(l.trim().to_string()) {
-            match (key.as_ref(), value) {
-                ("ID", val) => info.id = Some(val),
-                ("ID_LIKE", val) => info.id_like = Some(val),
-                ("NAME", val) => info.name = Some(val),
-                ("PRETTY_NAME", val) => info.pretty_name = Some(val),
-                ("VERSION", val) => info.version = Some(val),
-                ("VERSION_ID", val) => info.version_id = Some(val),
-                ("VERSION_CODENAME", val) => info.version_codename = Some(val),
-                ("ANSI_COLOR", val) => info.ansi_color = Some(val),
-                ("LOGO", val) => info.logo = Some(val),
-                ("CPE_NAME", val) => info.cpe_name = Some(val),
-                ("BUILD_ID", val) => info.build_id = Some(val),
-                ("VARIANT", val) => info.variant = Some(val),
-                ("VARIANT_ID", val) => info.variant_id = Some(val),
-                ("HOME_URL", val) => info.home_url = Some(val),
-                ("BUG_REPORT_URL", val) => info.bug_report_url = Some(val),
-                ("SUPPORT_URL", val) => info.support_url = Some(val),
-                ("DOCUMENTATION_URL", val) => info.documentation_url = Some(val),
-                ("PRIVACY_POLICY_URL", val) => info.privacy_policy_url = Some(val),
-                _ => {}
-            }
-        }
-    }
-
-    Ok(info)
-}
-
-fn parse_line_for_linux_os_release(l: String) -> Option<(String, String)> {
-    let words: Vec<&str> = l.splitn(2, '=').collect();
-    if words.len() < 2 {
-        return None;
-    }
-    let mut trim_value = String::from(words[1]);
-
-    if trim_value.starts_with('"') {
-        trim_value.remove(0);
-    }
-    if trim_value.ends_with('"') {
-        let len = trim_value.len();
-        trim_value.remove(len - 1);
-    }
-
-    Some((String::from(words[0]), trim_value))
-}
-
-#[cfg(test)]
+#[cfg(all(
+    test,
+    any(
+        target_os = "haiku",
+        target_os = "illumos",
+        target_os = "openbsd",
+        target_os = "solaris"
+    )
+))]
 #[allow(clippy::unwrap_used, clippy::len_zero)]
 mod test {
-    #[cfg(not(windows))]
     use crate::boottime;
-    #[cfg(not(all(target_vendor = "apple", target_arch = "aarch64")))]
     use crate::cpu_speed;
     #[cfg(not(any(target_os = "solaris", target_os = "illumos")))]
     use crate::disk_info;
-    use crate::{cpu_num, hostname, loadavg, mem_info, os_release, os_type, proc_total};
+    #[cfg(not(target_os = "haiku"))]
+    use crate::loadavg;
+    use crate::{cpu_num, hostname, mem_info, os_release, os_type, proc_total};
 
     #[test]
     pub fn test_os_type() {
@@ -386,7 +256,6 @@ mod test {
     }
 
     #[test]
-    #[cfg(not(all(target_vendor = "apple", target_arch = "aarch64")))]
     pub fn test_cpu_speed() {
         match cpu_speed() {
             Ok(speed) => {
@@ -401,6 +270,7 @@ mod test {
     }
 
     #[test]
+    #[cfg(not(target_os = "haiku"))]
     pub fn test_loadavg() {
         let load = loadavg().unwrap();
         println!("loadavg(): {:?}", load);
@@ -435,17 +305,9 @@ mod test {
     }
 
     #[test]
-    #[cfg(not(windows))]
     pub fn test_boottime() {
         let bt = boottime().unwrap();
         println!("boottime(): {} {}", bt.tv_sec, bt.tv_usec);
         assert!(bt.tv_sec > 0 || bt.tv_usec > 0);
-    }
-
-    #[test]
-    #[cfg(target_os = "linux")]
-    pub fn test_linux_os_release() {
-        let os_release = crate::linux_os_release().unwrap();
-        println!("linux_os_release(): {:?}", os_release.name)
     }
 }
