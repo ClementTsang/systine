@@ -13,16 +13,7 @@ unsafe extern "C" {
     ))]
     pub fn get_os_release() -> *const i8;
 
-    #[cfg(all(
-        not(any(
-            target_os = "solaris",
-            target_os = "illumos",
-            target_os = "freebsd",
-            target_os = "openbsd",
-            target_os = "netbsd"
-        )),
-        any(unix, windows)
-    ))]
+    #[cfg(any(target_vendor = "apple", target_os = "windows", target_os = "haiku"))]
     #[allow(dead_code)]
     pub fn get_cpu_num() -> u32;
 
@@ -65,12 +56,7 @@ unsafe extern "C" {
     #[cfg(any(target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
     pub fn get_mem_info_bsd(mi: &mut super::MemInfo) -> i32;
 
-    #[cfg(any(
-        target_os = "linux",
-        target_vendor = "apple",
-        target_os = "windows",
-        target_os = "haiku"
-    ))]
+    #[cfg(any(target_vendor = "apple", target_os = "windows", target_os = "haiku"))]
     pub fn get_disk_info() -> super::DiskInfo;
 
     #[cfg(any(target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]

@@ -1,10 +1,10 @@
 //! Linux implementation.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::ffi::CString;
 use std::fs::File;
 use std::io::{self, Read};
 
-use crate::c_helpers;
 use crate::{DiskInfo, Error, LoadAvg, MemInfo};
 
 /// Get operation system type.
@@ -167,9 +167,88 @@ pub fn mem_info() -> Result<MemInfo, Error> {
 
 /// Get disk information.
 pub fn disk_info() -> Result<DiskInfo, Error> {
-    // SAFETY: `get_disk_info` is a C helper compiled via build.rs that reads
-    // from `/proc/mounts`. It returns a valid `DiskInfo` on success.
-    Ok(unsafe { c_helpers::get_disk_info() })
+    let mut mounts = String::new();
+    File::open("/proc/mounts")?.read_to_string(&mut mounts)?;
+
+    let mut seen_devices = HashSet::new();
+    let mut total_bytes = 0u128;
+    let mut free_bytes = 0u128;
+
+    for line in mounts.lines() {
+        let mut fields = line.split_whitespace();
+        let (Some(device), Some(mountpoint), Some(filesystem), Some(options)) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+
+        if !is_local_writable_device(device, filesystem, options) || !seen_devices.insert(device) {
+            continue;
+        }
+
+        let mountpoint =
+            CString::new(unescape_mount_field(mountpoint)).map_err(|_| Error::Unknown)?;
+        let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+        // SAFETY: `mountpoint` is a valid C string and `stats` points to
+        // uninitialized storage for the `statvfs` output value.
+        if unsafe { libc::statvfs(mountpoint.as_ptr(), stats.as_mut_ptr()) } != 0 {
+            continue;
+        }
+        // SAFETY: `statvfs` returned success and initialized the output value.
+        let stats = unsafe { stats.assume_init() };
+        let block_size = u128::from(stats.f_bsize);
+        let device_total_bytes = u128::from(stats.f_blocks)
+            .checked_mul(block_size)
+            .ok_or(Error::Unknown)?;
+        let device_free_bytes = u128::from(stats.f_bavail)
+            .checked_mul(block_size)
+            .ok_or(Error::Unknown)?;
+        total_bytes = total_bytes
+            .checked_add(device_total_bytes)
+            .ok_or(Error::Unknown)?;
+        free_bytes = free_bytes
+            .checked_add(device_free_bytes)
+            .ok_or(Error::Unknown)?;
+    }
+
+    Ok(DiskInfo {
+        total: u64::try_from(total_bytes / 1024).map_err(|_| Error::Unknown)?,
+        free: u64::try_from(free_bytes / 1024).map_err(|_| Error::Unknown)?,
+    })
+}
+
+fn is_local_writable_device(device: &str, filesystem: &str, options: &str) -> bool {
+    let is_remote = device.contains(':')
+        || (filesystem == "smbfs" && device.starts_with("//"))
+        || filesystem.starts_with("nfs")
+        || matches!(filesystem, "autofs" | "gfs" | "none");
+
+    !options.starts_with("ro")
+        && !is_remote
+        && (device.starts_with("/dev/") || device.starts_with("/dev2/"))
+}
+
+fn unescape_mount_field(field: &str) -> Vec<u8> {
+    let bytes = field.as_bytes();
+    let mut unescaped = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+
+    while index < bytes.len() {
+        if bytes[index] == b'\\' && index + 3 < bytes.len() {
+            let escape = &bytes[index + 1..index + 4];
+            if escape.iter().all(|byte| (b'0'..=b'7').contains(byte)) {
+                let byte = (escape[0] - b'0') * 64 + (escape[1] - b'0') * 8 + (escape[2] - b'0');
+                unescaped.push(byte);
+                index += 4;
+                continue;
+            }
+        }
+
+        unescaped.push(bytes[index]);
+        index += 1;
+    }
+
+    unescaped
 }
 
 /// Get hostname.
@@ -210,7 +289,10 @@ fn parse_uptime(input: &str) -> Result<libc::timeval, Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_cpu_speed, parse_loadavg, parse_sysfs_cpu_speed, parse_uptime};
+    use super::{
+        is_local_writable_device, parse_cpu_speed, parse_loadavg, parse_sysfs_cpu_speed,
+        parse_uptime, unescape_mount_field,
+    };
 
     #[test]
     fn parse_loadavg_accepts_three_values_and_trailing_fields() {
@@ -256,5 +338,27 @@ mod tests {
         assert_eq!(parse_sysfs_cpu_speed("2400000\n").ok(), Some(2400));
         assert!(parse_sysfs_cpu_speed("0\n").is_err());
         assert!(parse_sysfs_cpu_speed("invalid\n").is_err());
+    }
+
+    #[test]
+    fn disk_filter_accepts_only_writable_local_device_mounts() {
+        assert!(is_local_writable_device("/dev/sda1", "ext4", "rw,relatime"));
+        assert!(is_local_writable_device("/dev2/disk0", "ufs", "rw"));
+        assert!(!is_local_writable_device(
+            "/dev/sda1",
+            "ext4",
+            "ro,relatime"
+        ));
+        assert!(!is_local_writable_device("server:/data", "nfs4", "rw"));
+        assert!(!is_local_writable_device("//server/share", "smbfs", "rw"));
+        assert!(!is_local_writable_device("overlay", "overlay", "rw"));
+    }
+
+    #[test]
+    fn mount_field_unescapes_octal_sequences() {
+        assert_eq!(
+            unescape_mount_field("/mnt/a\\040b\\011c\\134d"),
+            b"/mnt/a b\tc\\d"
+        );
     }
 }
