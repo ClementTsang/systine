@@ -17,7 +17,7 @@ Initial release of the fork. No real changes, mostly just modernizing the code.
 
 ---
 
-The below is the changelog before the fork.
+**Below is the changelog before the fork.**
 
 ## 0.9.1
 
