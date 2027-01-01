@@ -11,31 +11,13 @@ fn main() {
 
     let mut builder = cc::Build::new();
     match target_os {
-        "linux" | "android" | "androideabi" => return,
         "illumos" | "solaris" => {
             println!("cargo:rustc-link-lib=kstat");
             return;
         }
-        "darwin" | "ios" => builder.file("c/darwin.c"),
-        "windows" => {
-            // GCC linker (ld.exe) wants system libs specified after the source file.
-            // MSVC linker (link.exe) doesn't seem to care.
-            builder.file("c/windows.c").compile("info");
-            println!("cargo:rustc-flags=-l psapi");
-            println!("cargo:rustc-flags=-l powrprof");
-            return;
-        }
-        "freebsd" => return,
         "openbsd" => return,
-        "netbsd" => {
-            println!("cargo:rustc-flags=-l pthread");
-            builder.file("c/netbsd.c")
-        }
         "haiku" => builder.file("c/haiku.c"),
-        _ => panic!("unsupported system: {}", target_os),
+        _ => return,
     };
     builder.compile("info");
-    if target_os == "netbsd" {
-        println!("cargo:rustc-link-lib=kvm");
-    }
 }

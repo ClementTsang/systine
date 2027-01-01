@@ -39,30 +39,12 @@ jobs:
           paths: '[".github/**", "src/**", "c/**", "examples/**", "build.rs", "Cargo.lock", "Cargo.toml", "clippy.toml", "rustfmt.toml"]'
           do_not_skip: '["workflow_dispatch", "push"]'
 
-  # Runs rustfmt + tests + clippy on the main supported platforms.
-  supported:
+  # Ensure unsupported targets still build and return UnsupportedSystem.
+  unsupported-linux:
     needs: pre-job
     if: ${{ needs.pre-job.outputs.should_skip != 'true' }}
-    runs-on: ${{ matrix.info.os }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        info:
-          - {
-              os: "ubuntu-24.04",
-              target: "x86_64-unknown-linux-gnu",
-            }
-          - {
-              os: "ubuntu-24.04-arm",
-              target: "aarch64-unknown-linux-gnu",
-            }
-          - { os: "macos-15", target: "x86_64-apple-darwin" }
-          - { os: "macos-15", target: "aarch64-apple-darwin" }
-          - {
-              os: "windows-2022",
-              target: "x86_64-pc-windows-msvc",
-            }
     steps:
       - name: Checkout repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
@@ -74,13 +56,12 @@ jobs:
         with:
           toolchain: stable
           components: rustfmt, clippy
-          target: ${{ matrix.info.target }}
 
       - name: Enable Rust cache
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
         if: ${{ github.event_name != 'pull_request' || ! github.event.pull_request.head.repo.fork }}
         with:
-          key: ${{ matrix.info.target }}
+          key: x86_64-unknown-linux-gnu
           cache-all-crates: true
 
       - name: Check cargo fmt
@@ -90,7 +71,7 @@ jobs:
         uses: ClementTsang/cargo-action@2438cc5f3ba4e971289fffca2a00dedea6911f14
         with:
           command: test
-          args: --locked --target=${{ matrix.info.target }} -- --nocapture --quiet
+          args: --locked --target=x86_64-unknown-linux-gnu -- --nocapture --quiet
           cross-version: ${{ env.CROSS_VERSION }}
         env:
           RUST_BACKTRACE: full
@@ -99,32 +80,21 @@ jobs:
         uses: ClementTsang/cargo-action@69f4ebfa7421fcc17957f967cba3f528935489b9
         with:
           command: clippy
-          args: --locked --all-targets --all-features --target=${{ matrix.info.target }} -- -D warnings
+          args: --locked --all-targets --all-features --target=x86_64-unknown-linux-gnu -- -D warnings
           cross-version: ${{ env.CROSS_VERSION }}
         env:
           RUST_BACKTRACE: full
 
   # Run simpler checks for other targets for now.
   # TODO: Promote some of these to be closer to bottom.
-  # Only fmt and clippy run since tests access OS-specific files
-  # (/etc/os-release, /proc, etc.) that are unavailable when cross-compiling.
+  # Only fmt and clippy run since tests access system data that is unavailable
+  # when cross-compiling.
   cross-check:
     needs: pre-job
     strategy:
       fail-fast: false
       matrix:
         info:
-          # Linux targets via cross (need cross-linkers not available on GitHub runners)
-          - { target: "i686-unknown-linux-gnu", cross: true }
-          - { target: "aarch64-unknown-linux-gnu", cross: true }
-          - { target: "riscv64gc-unknown-linux-gnu", cross: true }
-          - { target: "loongarch64-unknown-linux-gnu", cross: true }
-          - { target: "armv7-unknown-linux-gnueabihf", cross: true }
-          - { target: "arm-unknown-linux-gnueabi", cross: true }
-          # Non-Linux targets via cross (no published rustc stdlib)
-          - { target: "i686-unknown-freebsd", cross: true }
-          - { target: "x86_64-unknown-freebsd", cross: true }
-          - { target: "x86_64-unknown-netbsd", cross: true }
           # OpenBSD tests run in a native VM in the bsd-test job below.
           # cross-rs has published images for these
           - { target: "x86_64-unknown-illumos", cross: true }
@@ -163,8 +133,8 @@ jobs:
           use-cross: ${{ matrix.info.cross }}
           cross-version: ${{ env.CROSS_VERSION }}
 
-  # Run BSD tests in native VMs because the tests read platform-specific system data.
-  bsd-test:
+  # Run OpenBSD tests in a native VM because the tests read platform-specific system data.
+  openbsd-test:
     needs: pre-job
     if: ${{ needs.pre-job.outputs.should_skip != 'true' }}
     runs-on: ubuntu-24.04
@@ -173,33 +143,14 @@ jobs:
       fail-fast: false
       matrix:
         info:
-          - { os: "freebsd", target: "x86_64-unknown-freebsd", release: "15.0" }
-          - { os: "netbsd", target: "x86_64-unknown-netbsd", release: "10.1" }
-          - { os: "openbsd", target: "x86_64-unknown-openbsd", release: "8" }
+          - { target: "x86_64-unknown-openbsd", release: "8" }
     steps:
       - name: Checkout repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           persist-credentials: false
 
-      - name: Run FreeBSD tests
-        if: ${{ matrix.info.os == 'freebsd' }}
-        uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b
-        with:
-          release: ${{ matrix.info.release }}
-          envs: "RUST_BACKTRACE CARGO_INCREMENTAL CARGO_PROFILE_DEV_DEBUG"
-          run: sh .github/scripts/bsd_tests.sh ${{ matrix.info.target }}
-
-      - name: Run NetBSD tests
-        if: ${{ matrix.info.os == 'netbsd' }}
-        uses: vmactions/netbsd-vm@5957cf330aef2e6ddc63c604364c99ce2e02b91d
-        with:
-          release: ${{ matrix.info.release }}
-          envs: "RUST_BACKTRACE CARGO_INCREMENTAL CARGO_PROFILE_DEV_DEBUG"
-          run: sh .github/scripts/bsd_tests.sh ${{ matrix.info.target }}
-
       - name: Run OpenBSD tests
-        if: ${{ matrix.info.os == 'openbsd' }}
         uses: vmactions/openbsd-vm@f1ca8bc8ecc5b6ef7218e5b914836e067e1546d3
         with:
           release: ${{ matrix.info.release }}
@@ -273,22 +224,22 @@ jobs:
   # Final completion job.
   completion:
     name: "CI Pass Check"
-    needs: [supported, cross-check, bsd-test, solaris-illumos-test]
-    if: ${{ always() && (needs.supported.result != 'skipped' || needs.cross-check.result != 'skipped' || needs.bsd-test.result != 'skipped' || needs.solaris-illumos-test.result != 'skipped') }}
+    needs: [unsupported-linux, cross-check, openbsd-test, solaris-illumos-test]
+    if: ${{ always() && (needs.unsupported-linux.result != 'skipped' || needs.cross-check.result != 'skipped' || needs.openbsd-test.result != 'skipped' || needs.solaris-illumos-test.result != 'skipped') }}
     runs-on: "ubuntu-24.04"
     steps:
       - name: CI Passed
-        if: ${{ (needs.supported.result == 'success' || needs.supported.result == 'skipped') && (needs.cross-check.result == 'success' || needs.cross-check.result == 'skipped') && (needs.bsd-test.result == 'success' || needs.bsd-test.result == 'skipped') && (needs.solaris-illumos-test.result == 'success' || needs.solaris-illumos-test.result == 'skipped') }}
+        if: ${{ (needs.unsupported-linux.result == 'success' || needs.unsupported-linux.result == 'skipped') && (needs.cross-check.result == 'success' || needs.cross-check.result == 'skipped') && (needs.openbsd-test.result == 'success' || needs.openbsd-test.result == 'skipped') && (needs.solaris-illumos-test.result == 'success' || needs.solaris-illumos-test.result == 'skipped') }}
         run: echo "CI workflow completed successfully."
 
       - name: CI Failed
-        if: ${{ needs.supported.result == 'failure' || needs.cross-check.result == 'failure' || needs.bsd-test.result == 'failure' || needs.solaris-illumos-test.result == 'failure' }}
+        if: ${{ needs.unsupported-linux.result == 'failure' || needs.cross-check.result == 'failure' || needs.openbsd-test.result == 'failure' || needs.solaris-illumos-test.result == 'failure' }}
         run: |
           echo "CI workflow failed.";
           exit 1;
 
       - name: CI Cancelled
-        if: ${{ needs.supported.result == 'cancelled' || needs.cross-check.result == 'cancelled' || needs.bsd-test.result == 'cancelled' || needs.solaris-illumos-test.result == 'cancelled' }}
+        if: ${{ needs.unsupported-linux.result == 'cancelled' || needs.cross-check.result == 'cancelled' || needs.openbsd-test.result == 'cancelled' || needs.solaris-illumos-test.result == 'cancelled' }}
         run: |
           echo "CI workflow was cancelled.";
           exit 1;
