@@ -25,10 +25,7 @@ fn main() {
             println!("cargo:rustc-flags=-l powrprof");
             return;
         }
-        "freebsd" => {
-            println!("cargo:rustc-flags=-l pthread");
-            builder.file("c/freebsd.c")
-        }
+        "freebsd" => return,
         "openbsd" => {
             println!("cargo:rustc-flags=-l pthread");
             builder.file("c/openbsd.c")
