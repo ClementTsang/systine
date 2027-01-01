@@ -4,6 +4,7 @@
 
 - Return `Error::UnsupportedSystem` for queries on Linux, macOS/iOS, Windows, FreeBSD, and NetBSD.
 - Remove the Linux-specific `/etc/os-release` API.
+- Replace the Haiku C helpers with Rust implementations.
 
 ## 0.11.0
 
