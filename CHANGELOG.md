@@ -3,6 +3,7 @@
 ## 0.11.0
 
 - [#1](https://github.com/ClementTsang/systine/pull/1): Restructure codebase.
+- [#11](https://github.com/ClementTsang/systine/pull/11) (and various other PRs): Reduce/remove C bindings.
 
 ## 0.10.0
 

@@ -20,6 +20,9 @@ Add this to `Cargo.toml`:
 systine = "0.10.0"
 ```
 
+Note that for if [sysinfo](https://github.com/GuillaumeGomez/sysinfo) already provides support for that OS, frankly,
+it's probably better to just use that instead.
+
 ## Licensing
 
 `systine` is licensed under MIT.

@@ -28,14 +28,11 @@ fn main() {
         "freebsd" => return,
         "openbsd" => return,
         "netbsd" => {
-            println!("cargo:rustc-flags=-l pthread");
-            builder.file("c/netbsd.c")
+            println!("cargo:rustc-link-lib=kvm");
+            return;
         }
         "haiku" => builder.file("c/haiku.c"),
         _ => panic!("unsupported system: {}", target_os),
     };
     builder.compile("info");
-    if target_os == "netbsd" {
-        println!("cargo:rustc-link-lib=kvm");
-    }
 }
