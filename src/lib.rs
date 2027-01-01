@@ -6,7 +6,6 @@
 use std::fmt;
 use std::io;
 
-mod c_helpers;
 #[cfg(target_os = "haiku")]
 mod haiku;
 #[cfg(target_os = "illumos")]
