@@ -1,6 +1,6 @@
 //! Haiku implementation.
 
-use crate::{DiskInfo, Error, MemInfo};
+use crate::{CpuTimeInfo, DiskInfo, Error, MemInfo};
 
 const BFS_FILESYSTEM_NAME: [libc::c_char; 4] = [
     b'b' as libc::c_char,
@@ -56,6 +56,77 @@ pub fn os_release() -> Result<String, Error> {
 /// Notice, it returns the logical cpu quantity.
 pub fn cpu_num() -> Result<u32, Error> {
     Ok(system_info()?.cpu_count)
+}
+
+/// Get cumulative CPU time counters for each logical CPU.
+pub fn cpu_times() -> Result<Vec<CpuTimeInfo>, Error> {
+    let system = system_info()?;
+    let count = usize::try_from(system.cpu_count).map_err(|_| Error::Unknown)?;
+    if count == 0 {
+        return Err(Error::Unknown);
+    }
+
+    let mut cpu_infos = Vec::<std::mem::MaybeUninit<libc::cpu_info>>::new();
+    cpu_infos
+        .try_reserve_exact(count)
+        .map_err(|error| Error::General(error.to_string()))?;
+    // SAFETY: `MaybeUninit` values are valid before the API writes each CPU record.
+    unsafe { cpu_infos.set_len(count) };
+
+    // SAFETY: The buffer has `count` slots, and the count and per-record size
+    // match the Haiku API contract.
+    let status = unsafe {
+        libc::_get_cpu_info_etc(
+            0,
+            system.cpu_count,
+            cpu_infos.as_mut_ptr().cast(),
+            std::mem::size_of::<libc::cpu_info>(),
+        )
+    };
+    if status != libc::B_OK {
+        return Err(haiku_status_error("_get_cpu_info_etc", status));
+    }
+
+    // SAFETY: `system_time` returns monotonic elapsed microseconds since boot.
+    let total_time = u64::try_from(unsafe { libc::system_time() }).map_err(|_| Error::Unknown)?;
+    let mut times = Vec::new();
+    times
+        .try_reserve_exact(count)
+        .map_err(|error| Error::General(error.to_string()))?;
+    for (index, cpu_info) in cpu_infos.iter().enumerate() {
+        // SAFETY: The successful API call initialized every requested CPU record.
+        if let Some(cpu) =
+            cpu_time_from_info(index, unsafe { cpu_info.assume_init_ref() }, total_time)?
+        {
+            times.push(cpu);
+        }
+    }
+    if times.is_empty() {
+        return Err(Error::Unknown);
+    }
+
+    Ok(times)
+}
+
+fn cpu_time_from_info(
+    index: usize,
+    info: &libc::cpu_info,
+    total_time: u64,
+) -> Result<Option<CpuTimeInfo>, Error> {
+    if !info.enabled {
+        return Ok(None);
+    }
+
+    let active_time = u64::try_from(info.active_time).map_err(|_| Error::Unknown)?;
+    if active_time > total_time {
+        return Err(Error::Unknown);
+    }
+
+    Ok(Some(CpuTimeInfo {
+        name: format!("cpu{index}"),
+        active_time,
+        total_time,
+    }))
 }
 
 /// Get cpu speed.
@@ -215,7 +286,9 @@ fn blocks_to_kib(blocks: libc::off_t, block_size: libc::off_t) -> Result<u64, Er
 
 #[cfg(test)]
 mod tests {
-    use super::{blocks_to_kib, boottime_from_epoch, mem_info_from_system_info};
+    use super::{
+        blocks_to_kib, boottime_from_epoch, cpu_time_from_info, mem_info_from_system_info,
+    };
 
     #[test]
     fn boottime_uses_elapsed_microseconds() {
@@ -247,6 +320,31 @@ mod tests {
         assert_eq!(memory.cached, 40);
         assert_eq!(memory.swap_total, 160);
         assert_eq!(memory.swap_free, 120);
+    }
+
+    #[test]
+    fn cpu_time_uses_active_microseconds() {
+        let info = libc::cpu_info {
+            active_time: 400,
+            enabled: true,
+            current_frequency: 0,
+        };
+        let Ok(Some(cpu)) = cpu_time_from_info(2, &info, 1_000) else {
+            panic!("CPU time conversion failed");
+        };
+        assert_eq!(cpu.name, "cpu2");
+        assert_eq!(cpu.active_time, 400);
+        assert_eq!(cpu.total_time, 1_000);
+    }
+
+    #[test]
+    fn skips_disabled_cpus() {
+        let info = libc::cpu_info {
+            active_time: 0,
+            enabled: false,
+            current_frequency: 0,
+        };
+        assert!(matches!(cpu_time_from_info(0, &info, 1_000), Ok(None)));
     }
 
     #[test]

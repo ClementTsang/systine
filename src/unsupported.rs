@@ -13,6 +13,10 @@ pub fn cpu_speed() -> Result<u64, Error> {
     Err(Error::UnsupportedSystem)
 }
 
+pub fn cpu_times() -> Result<Vec<crate::CpuTimeInfo>, Error> {
+    Err(Error::UnsupportedSystem)
+}
+
 pub fn disk_info() -> Result<DiskInfo, Error> {
     Err(Error::UnsupportedSystem)
 }
@@ -49,6 +53,7 @@ mod tests {
     fn queries_return_unsupported_system() {
         assert!(matches!(cpu_num(), Err(Error::UnsupportedSystem)));
         assert!(matches!(cpu_speed(), Err(Error::UnsupportedSystem)));
+        assert!(matches!(cpu_times(), Err(Error::UnsupportedSystem)));
         assert!(matches!(disk_info(), Err(Error::UnsupportedSystem)));
         assert!(matches!(crate::disk_io(), Err(Error::UnsupportedSystem)));
         assert!(matches!(hostname(), Err(Error::UnsupportedSystem)));

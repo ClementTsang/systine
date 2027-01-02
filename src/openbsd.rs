@@ -5,12 +5,13 @@ use std::io;
 use std::mem::{MaybeUninit, size_of, size_of_val};
 use std::ptr::null_mut;
 
-use crate::{DiskInfo, DiskIoInfo, Error, LoadAvg, MemInfo};
+use crate::{CpuTimeInfo, DiskInfo, DiskIoInfo, Error, LoadAvg, MemInfo};
 
 static OS_CTL_KERN: libc::c_int = 1;
 static OS_KERN_BOOTTIME: libc::c_int = 21;
 
 const HW_CPUSPEED: libc::c_int = 12;
+const KERN_CPUSTATS: libc::c_int = 85;
 const VM_UVMEXP: libc::c_int = 4;
 const VFS_GENERIC: libc::c_int = 0;
 const VFS_BCACHESTAT: libc::c_int = 3;
@@ -21,6 +22,8 @@ const SWF_ENABLE: libc::c_int = 0x2;
 const DEV_BSIZE: u64 = 512;
 const BLOCKS_PER_KIB: u64 = 1024 / DEV_BSIZE;
 const MNT_LOCAL: u32 = 0x0000_1000;
+const CPUSTATS_ONLINE: u64 = 0x0001;
+const CP_IDLE: usize = 5;
 
 // These prefixes mirror the leading fields of the OpenBSD sysctl records.
 #[repr(C)]
@@ -38,6 +41,12 @@ struct UvmexpPrefix {
 struct BcacheStatsPrefix {
     _numbufs: i64,
     numbufpages: i64,
+}
+
+#[repr(C)]
+struct CpuStatsPrefix {
+    time: [u64; 6],
+    flags: u64,
 }
 
 // Mirrors struct diskstats from OpenBSD's sys/sys/disk.h.
@@ -101,6 +110,59 @@ pub fn cpu_num() -> Result<u32, Error> {
     } else {
         Ok(ret as u32)
     }
+}
+
+/// Get cumulative CPU time counters for each logical CPU.
+pub fn cpu_times() -> Result<Vec<CpuTimeInfo>, Error> {
+    // Enumerate configured CPUs because the online CPU count does not identify
+    // CPU indexes when the system has offline CPUs.
+    // SAFETY: `sysconf` takes a scalar name and does not dereference pointers.
+    let count = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_CONF) };
+    if count < 1 {
+        return Err(Error::IO(io::Error::last_os_error()));
+    }
+
+    let count = usize::try_from(count).map_err(|_| Error::Unknown)?;
+    let mut times = Vec::new();
+    times
+        .try_reserve_exact(count)
+        .map_err(|error| Error::General(error.to_string()))?;
+    for index in 0..count {
+        let index = libc::c_int::try_from(index).map_err(|_| Error::Unknown)?;
+        let mut mib = [libc::CTL_KERN, KERN_CPUSTATS, index];
+        let record = read_sysctl_record(&mut mib)?;
+        let stats = parse_cpu_stats(&record)?;
+        if let Some(cpu) = cpu_time_from_stats(index, &stats)? {
+            times.push(cpu);
+        }
+    }
+
+    if times.is_empty() {
+        return Err(Error::Unknown);
+    }
+    Ok(times)
+}
+
+fn cpu_time_from_stats(
+    index: libc::c_int,
+    stats: &CpuStatsPrefix,
+) -> Result<Option<CpuTimeInfo>, Error> {
+    if stats.flags & CPUSTATS_ONLINE == 0 {
+        return Ok(None);
+    }
+
+    let total_time = stats.time.iter().try_fold(0_u64, |total, state| {
+        total.checked_add(*state).ok_or(Error::Unknown)
+    })?;
+    let active_time = total_time
+        .checked_sub(stats.time[CP_IDLE])
+        .ok_or(Error::Unknown)?;
+
+    Ok(Some(CpuTimeInfo {
+        name: format!("cpu{index}"),
+        active_time,
+        total_time,
+    }))
 }
 
 /// Get cpu speed.
@@ -487,6 +549,28 @@ fn parse_bcache_pages(data: &[u8]) -> Result<i64, Error> {
     read_i64(data, std::mem::offset_of!(BcacheStatsPrefix, numbufpages))
 }
 
+fn parse_cpu_stats(data: &[u8]) -> Result<CpuStatsPrefix, Error> {
+    if data.len() < size_of::<CpuStatsPrefix>() {
+        return Err(Error::Unknown);
+    }
+
+    let mut time = [0; 6];
+    let offset = std::mem::offset_of!(CpuStatsPrefix, time);
+    for (index, state) in time.iter_mut().enumerate() {
+        *state = read_u64(
+            data,
+            offset
+                .checked_add(index.checked_mul(size_of::<u64>()).ok_or(Error::Unknown)?)
+                .ok_or(Error::Unknown)?,
+        )?;
+    }
+
+    Ok(CpuStatsPrefix {
+        time,
+        flags: read_u64(data, std::mem::offset_of!(CpuStatsPrefix, flags))?,
+    })
+}
+
 fn read_i32(data: &[u8], offset: usize) -> Result<libc::c_int, Error> {
     let end = offset
         .checked_add(size_of::<libc::c_int>())
@@ -494,6 +578,13 @@ fn read_i32(data: &[u8], offset: usize) -> Result<libc::c_int, Error> {
     let bytes = data.get(offset..end).ok_or(Error::Unknown)?;
     let bytes = bytes.try_into().map_err(|_| Error::Unknown)?;
     Ok(libc::c_int::from_ne_bytes(bytes))
+}
+
+fn read_u64(data: &[u8], offset: usize) -> Result<u64, Error> {
+    let end = offset.checked_add(size_of::<u64>()).ok_or(Error::Unknown)?;
+    let bytes = data.get(offset..end).ok_or(Error::Unknown)?;
+    let bytes = bytes.try_into().map_err(|_| Error::Unknown)?;
+    Ok(u64::from_ne_bytes(bytes))
 }
 
 fn read_i64(data: &[u8], offset: usize) -> Result<i64, Error> {
@@ -566,13 +657,18 @@ fn bytes_to_kib(bytes: u128) -> Result<u64, Error> {
 #[cfg(test)]
 mod tests {
     use super::{
-        BcacheStatsPrefix, DiskStats, UvmexpPrefix, disk_io_from_stats, parse_bcache_pages,
-        parse_uvmexp,
+        BcacheStatsPrefix, CpuStatsPrefix, DiskStats, UvmexpPrefix, cpu_time_from_stats,
+        disk_io_from_stats, parse_bcache_pages, parse_cpu_stats, parse_uvmexp,
     };
     use std::mem::{offset_of, size_of};
 
     fn write_i32(data: &mut [u8], offset: usize, value: i32) {
         let end = offset + size_of::<i32>();
+        data[offset..end].copy_from_slice(&value.to_ne_bytes());
+    }
+
+    fn write_u64(data: &mut [u8], offset: usize, value: u64) {
+        let end = offset + size_of::<u64>();
         data[offset..end].copy_from_slice(&value.to_ne_bytes());
     }
 
@@ -595,6 +691,37 @@ mod tests {
     fn rejects_truncated_openbsd_memory_sysctl_records() {
         assert!(parse_uvmexp(&[0; size_of::<UvmexpPrefix>() - 1]).is_err());
         assert!(parse_bcache_pages(&[0; size_of::<BcacheStatsPrefix>() - 1]).is_err());
+    }
+
+    #[test]
+    fn parses_openbsd_cpu_counters_and_skips_offline_cpus() {
+        let mut bytes = vec![0; size_of::<CpuStatsPrefix>()];
+        let time_offset = offset_of!(CpuStatsPrefix, time);
+        for (index, value) in [10, 2, 20, 3, 4, 50].into_iter().enumerate() {
+            write_u64(&mut bytes, time_offset + index * size_of::<u64>(), value);
+        }
+        write_u64(&mut bytes, offset_of!(CpuStatsPrefix, flags), 1);
+
+        let Ok(stats) = parse_cpu_stats(&bytes) else {
+            panic!("CPU stats parsing failed");
+        };
+        let Ok(Some(cpu)) = cpu_time_from_stats(2, &stats) else {
+            panic!("CPU stats conversion failed");
+        };
+        assert_eq!(cpu.name, "cpu2");
+        assert_eq!(cpu.active_time, 39);
+        assert_eq!(cpu.total_time, 89);
+
+        write_u64(&mut bytes, offset_of!(CpuStatsPrefix, flags), 0);
+        let Ok(stats) = parse_cpu_stats(&bytes) else {
+            panic!("offline CPU stats parsing failed");
+        };
+        assert!(matches!(cpu_time_from_stats(2, &stats), Ok(None)));
+    }
+
+    #[test]
+    fn rejects_truncated_openbsd_cpu_stats() {
+        assert!(parse_cpu_stats(&[0; size_of::<CpuStatsPrefix>() - 1]).is_err());
     }
 
     #[test]

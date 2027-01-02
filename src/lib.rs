@@ -26,22 +26,23 @@ mod unsupported;
 
 #[cfg(target_os = "haiku")]
 pub use haiku::{
-    boottime, cpu_num, cpu_speed, disk_info, hostname, mem_info, os_release, os_type, proc_total,
+    boottime, cpu_num, cpu_speed, cpu_times, disk_info, hostname, mem_info, os_release, os_type,
+    proc_total,
 };
 #[cfg(target_os = "illumos")]
 pub use illumos::{
-    boottime, cpu_num, cpu_speed, disk_info, disk_io, hostname, loadavg, mem_info, os_release,
-    os_type, proc_total,
+    boottime, cpu_num, cpu_speed, cpu_times, disk_info, disk_io, hostname, loadavg, mem_info,
+    os_release, os_type, proc_total,
 };
 #[cfg(target_os = "openbsd")]
 pub use openbsd::{
-    boottime, cpu_num, cpu_speed, disk_info, disk_io, hostname, loadavg, mem_info, os_release,
-    os_type, proc_total,
+    boottime, cpu_num, cpu_speed, cpu_times, disk_info, disk_io, hostname, loadavg, mem_info,
+    os_release, os_type, proc_total,
 };
 #[cfg(target_os = "solaris")]
 pub use solaris::{
-    boottime, cpu_num, cpu_speed, disk_info, disk_io, hostname, loadavg, mem_info, os_release,
-    os_type, proc_total,
+    boottime, cpu_num, cpu_speed, cpu_times, disk_info, disk_io, hostname, loadavg, mem_info,
+    os_release, os_type, proc_total,
 };
 #[cfg(all(
     not(any(
@@ -60,7 +61,8 @@ pub use unsupported::boottime;
     target_os = "solaris"
 )))]
 pub use unsupported::{
-    cpu_num, cpu_speed, disk_info, hostname, loadavg, mem_info, os_release, os_type, proc_total,
+    cpu_num, cpu_speed, cpu_times, disk_info, hostname, loadavg, mem_info, os_release, os_type,
+    proc_total,
 };
 
 /// System load average value.
@@ -73,6 +75,21 @@ pub struct LoadAvg {
     pub five: f64,
     /// Average load within fifteen minutes.
     pub fifteen: f64,
+}
+
+/// Cumulative time counters for one logical CPU.
+///
+/// Counter units are native to each platform. Compare deltas from the same
+/// platform to calculate CPU usage.
+#[repr(C)]
+#[derive(Debug)]
+pub struct CpuTimeInfo {
+    /// CPU identifier.
+    pub name: String,
+    /// Cumulative time spent doing work.
+    pub active_time: u64,
+    /// Cumulative total time, including idle time.
+    pub total_time: u64,
 }
 
 /// System memory information.
@@ -249,6 +266,7 @@ pub(crate) fn get_hostname() -> Result<String, Error> {
 mod test {
     use crate::boottime;
     use crate::cpu_speed;
+    use crate::cpu_times;
     #[cfg(not(any(target_os = "solaris", target_os = "illumos")))]
     use crate::disk_info;
     #[cfg(any(target_os = "openbsd", target_os = "illumos", target_os = "solaris"))]
@@ -290,6 +308,17 @@ mod test {
             }
             Err(error) => panic!("failed to get CPU speed: {}", error),
         }
+    }
+
+    #[test]
+    pub fn test_cpu_times() {
+        let cpus = cpu_times().unwrap();
+        assert!(!cpus.is_empty());
+        assert!(
+            cpus.iter()
+                .all(|cpu| { !cpu.name.is_empty() && cpu.active_time <= cpu.total_time })
+        );
+        println!("cpu_times(): {:?}", cpus);
     }
 
     #[test]
