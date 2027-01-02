@@ -3,13 +3,19 @@
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const KSTAT_TYPE_IO: u8 = 3;
+const KSTAT_DATA_UINT64: u8 = 4;
 const CLASS_DISK: &[u8] = b"disk\0";
 
 // There is presently no static CStr constructor, so use these constants with
 // the c() wrapper below:
 const MODULE_CPU_INFO: &[u8] = b"cpu_info\0";
+const MODULE_CPU_STAT: &[u8] = b"cpu_stat\0";
 
 const STAT_CLOCK_MHZ: &[u8] = b"clock_MHz\0";
+const STAT_CPU_TICKS_USER: &[u8] = b"cpu_ticks_user\0";
+const STAT_CPU_TICKS_KERNEL: &[u8] = b"cpu_ticks_kernel\0";
+const STAT_CPU_TICKS_IDLE: &[u8] = b"cpu_ticks_idle\0";
+const STAT_CPU_TICKS_WAIT: &[u8] = b"cpu_ticks_wait\0";
 
 const MODULE_UNIX: &[u8] = b"unix\0";
 
@@ -94,6 +100,7 @@ mod wrapper {
         c: [c_char; 16],
         l: c_long,
         ul: c_ulong,
+        ui64: u64,
         ui32: u32,
     }
 
@@ -255,6 +262,19 @@ mod wrapper {
                 .map(|kn| unsafe { kn.as_ref().value.ul })
         }
 
+        /// Look up a named kstat value and interpret it as a `uint64_t`.
+        pub fn data_u64(&self, statistic: &CStr) -> Option<u64> {
+            self.data_value(statistic).and_then(|kn| {
+                // SAFETY: `kn` is a valid pointer to a `KstatNamed` struct returned by
+                // `kstat_data_lookup`.
+                let kn = unsafe { kn.as_ref() };
+                (kn.data_type == super::KSTAT_DATA_UINT64).then(|| {
+                    // SAFETY: The data type check confirms this union member is active.
+                    unsafe { kn.value.ui64 }
+                })
+            })
+        }
+
         /// Look up a named kstat value and interpret it as a "uint32_t".
         pub fn data_u32(&self, statistic: &CStr) -> Option<u32> {
             self.data_value(statistic)
@@ -373,6 +393,62 @@ pub fn disk_io() -> Result<Vec<crate::DiskIoInfo>> {
     Ok(disks)
 }
 
+pub fn cpu_times() -> Result<Vec<crate::CpuTimeInfo>> {
+    let mut k = wrapper::KstatWrapper::open()?;
+    k.lookup(Some(c(MODULE_CPU_STAT)), None);
+
+    let mut cpus = Vec::new();
+    while k.step() {
+        if k.module() != c(MODULE_CPU_STAT) {
+            continue;
+        }
+
+        let name = k.name().to_string_lossy().into_owned();
+        let Some(user) = k.data_u64(c(STAT_CPU_TICKS_USER)) else {
+            return Err(format!("CPU kstat {name} has no user tick counter").into());
+        };
+        let Some(kernel) = k.data_u64(c(STAT_CPU_TICKS_KERNEL)) else {
+            return Err(format!("CPU kstat {name} has no kernel tick counter").into());
+        };
+        let Some(idle) = k.data_u64(c(STAT_CPU_TICKS_IDLE)) else {
+            return Err(format!("CPU kstat {name} has no idle tick counter").into());
+        };
+        let Some(wait) = k.data_u64(c(STAT_CPU_TICKS_WAIT)) else {
+            return Err(format!("CPU kstat {name} has no wait tick counter").into());
+        };
+
+        cpus.try_reserve(1).map_err(|error| error.to_string())?;
+        cpus.push(cpu_time_info(name, user, kernel, idle, wait)?);
+    }
+
+    if cpus.is_empty() {
+        return Err("CPU time kstats not found".into());
+    }
+    Ok(cpus)
+}
+
+fn cpu_time_info(
+    name: String,
+    user: u64,
+    kernel: u64,
+    idle: u64,
+    wait: u64,
+) -> Result<crate::CpuTimeInfo> {
+    let active_time = user
+        .checked_add(kernel)
+        .ok_or_else(|| "CPU time counter overflow".to_string())?;
+    let total_time = active_time
+        .checked_add(idle)
+        .and_then(|total| total.checked_add(wait))
+        .ok_or_else(|| "CPU time counter overflow".to_string())?;
+
+    Ok(crate::CpuTimeInfo {
+        name,
+        active_time,
+        total_time,
+    })
+}
+
 pub struct Pages {
     pub availrmem: u64,
     pub freemem: u64,
@@ -407,4 +483,24 @@ pub fn pages() -> Result<Pages> {
     }
 
     Err("system pages kstat not available".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cpu_time_info;
+
+    #[test]
+    fn computes_active_and_total_cpu_ticks() {
+        let Ok(cpu) = cpu_time_info("cpu_stat0".into(), 10, 20, 50, 5) else {
+            panic!("CPU time conversion failed");
+        };
+        assert_eq!(cpu.name, "cpu_stat0");
+        assert_eq!(cpu.active_time, 30);
+        assert_eq!(cpu.total_time, 85);
+    }
+
+    #[test]
+    fn rejects_cpu_tick_overflow() {
+        assert!(cpu_time_info("cpu_stat0".into(), u64::MAX, 1, 0, 0).is_err());
+    }
 }

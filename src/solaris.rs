@@ -2,7 +2,7 @@
 
 use std::time::SystemTime;
 
-use crate::{DiskInfo, DiskIoInfo, Error, LoadAvg, MemInfo};
+use crate::{CpuTimeInfo, DiskInfo, DiskIoInfo, Error, LoadAvg, MemInfo};
 
 #[path = "kstat.rs"]
 mod kstat;
@@ -53,6 +53,11 @@ pub fn cpu_num() -> Result<u32, Error> {
 /// Such as 2500, that is 2500 MHz.
 pub fn cpu_speed() -> Result<u64, Error> {
     Ok(kstat::cpu_mhz()?)
+}
+
+/// Get cumulative CPU time counters for each logical CPU.
+pub fn cpu_times() -> Result<Vec<CpuTimeInfo>, Error> {
+    Ok(kstat::cpu_times()?)
 }
 
 /// Get system load average value.
