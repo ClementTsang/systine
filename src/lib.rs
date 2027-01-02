@@ -92,6 +92,70 @@ pub struct CpuTimeInfo {
     pub total_time: u64,
 }
 
+/// Calculate average CPU utilization from two [`cpu_times`] snapshots.
+///
+/// The snapshots must contain the same logical CPUs. The result is a
+/// percentage from 0 to 100, weighted by each CPU's elapsed-time counter.
+pub fn cpu_average(previous: &[CpuTimeInfo], current: &[CpuTimeInfo]) -> Result<f64, Error> {
+    use std::collections::{HashMap, HashSet};
+
+    if previous.is_empty() || previous.len() != current.len() {
+        return Err(Error::General(
+            "CPU snapshots must contain the same non-empty CPU set".into(),
+        ));
+    }
+
+    let mut current_by_name = HashMap::with_capacity(current.len());
+    for cpu in current {
+        if current_by_name.insert(cpu.name.as_str(), cpu).is_some() {
+            return Err(Error::General(
+                "CPU snapshot contains duplicate CPU names".into(),
+            ));
+        }
+    }
+
+    let mut previous_names = HashSet::with_capacity(previous.len());
+    let mut active_total = 0_u128;
+    let mut elapsed_total = 0_u128;
+    for previous_cpu in previous {
+        if !previous_names.insert(previous_cpu.name.as_str()) {
+            return Err(Error::General(
+                "CPU snapshot contains duplicate CPU names".into(),
+            ));
+        }
+        let current_cpu = current_by_name
+            .get(previous_cpu.name.as_str())
+            .ok_or_else(|| Error::General("CPU set changed between snapshots".into()))?;
+        let active_delta = current_cpu
+            .active_time
+            .checked_sub(previous_cpu.active_time)
+            .ok_or_else(|| Error::General("CPU active-time counter decreased".into()))?;
+        let elapsed_delta = current_cpu
+            .total_time
+            .checked_sub(previous_cpu.total_time)
+            .ok_or_else(|| Error::General("CPU total-time counter decreased".into()))?;
+        if active_delta > elapsed_delta {
+            return Err(Error::General(
+                "CPU active-time delta exceeds total-time delta".into(),
+            ));
+        }
+        active_total = active_total
+            .checked_add(u128::from(active_delta))
+            .ok_or(Error::Unknown)?;
+        elapsed_total = elapsed_total
+            .checked_add(u128::from(elapsed_delta))
+            .ok_or(Error::Unknown)?;
+    }
+
+    if elapsed_total == 0 {
+        return Err(Error::General(
+            "CPU counters did not advance between snapshots".into(),
+        ));
+    }
+
+    Ok(active_total as f64 / elapsed_total as f64 * 100.0)
+}
+
 /// System memory information.
 #[repr(C)]
 #[derive(Debug)]
@@ -210,6 +274,40 @@ impl From<std::time::SystemTimeError> for Error {
 impl From<Box<dyn std::error::Error>> for Error {
     fn from(e: Box<dyn std::error::Error>) -> Error {
         Error::General(e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod cpu_average_tests {
+    use super::{CpuTimeInfo, cpu_average};
+
+    fn cpu(name: &str, active_time: u64, total_time: u64) -> CpuTimeInfo {
+        CpuTimeInfo {
+            name: name.into(),
+            active_time,
+            total_time,
+        }
+    }
+
+    #[test]
+    fn calculates_weighted_average_from_counter_deltas() {
+        let previous = [cpu("cpu0", 10, 20), cpu("cpu1", 5, 10)];
+        let current = [cpu("cpu0", 20, 40), cpu("cpu1", 10, 30)];
+
+        assert_eq!(cpu_average(&previous, &current).ok(), Some(37.5));
+    }
+
+    #[test]
+    fn rejects_changed_cpu_sets_and_invalid_counter_deltas() {
+        let previous = [cpu("cpu0", 10, 20)];
+        let changed = [cpu("cpu1", 20, 40)];
+        assert!(cpu_average(&previous, &changed).is_err());
+
+        let decreased = [cpu("cpu0", 9, 40)];
+        assert!(cpu_average(&previous, &decreased).is_err());
+
+        let unchanged = [cpu("cpu0", 10, 20)];
+        assert!(cpu_average(&previous, &unchanged).is_err());
     }
 }
 
