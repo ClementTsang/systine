@@ -30,18 +30,18 @@ pub use haiku::{
 };
 #[cfg(target_os = "illumos")]
 pub use illumos::{
-    boottime, cpu_num, cpu_speed, disk_info, hostname, loadavg, mem_info, os_release, os_type,
-    proc_total,
+    boottime, cpu_num, cpu_speed, disk_info, disk_io, hostname, loadavg, mem_info, os_release,
+    os_type, proc_total,
 };
 #[cfg(target_os = "openbsd")]
 pub use openbsd::{
-    boottime, cpu_num, cpu_speed, disk_info, hostname, loadavg, mem_info, os_release, os_type,
-    proc_total,
+    boottime, cpu_num, cpu_speed, disk_info, disk_io, hostname, loadavg, mem_info, os_release,
+    os_type, proc_total,
 };
 #[cfg(target_os = "solaris")]
 pub use solaris::{
-    boottime, cpu_num, cpu_speed, disk_info, hostname, loadavg, mem_info, os_release, os_type,
-    proc_total,
+    boottime, cpu_num, cpu_speed, disk_info, disk_io, hostname, loadavg, mem_info, os_release,
+    os_type, proc_total,
 };
 #[cfg(all(
     not(any(
@@ -106,6 +106,28 @@ pub struct DiskInfo {
     pub total: u64,
     /// Free disk space in KiB.
     pub free: u64,
+}
+
+/// Cumulative disk I/O counters for one device.
+#[repr(C)]
+#[derive(Debug)]
+pub struct DiskIoInfo {
+    /// Device name.
+    pub name: String,
+    /// Total bytes read by the device.
+    pub read_bytes: u64,
+    /// Total bytes written by the device.
+    pub write_bytes: u64,
+}
+
+/// Get cumulative disk I/O counters for each device.
+///
+/// OpenBSD, Solaris, and illumos provide these counters. Haiku does not expose
+/// per-device counters through its public system APIs. Other targets return
+/// [`Error::UnsupportedSystem`]. Compare snapshots to calculate I/O rates.
+#[cfg(not(any(target_os = "openbsd", target_os = "illumos", target_os = "solaris")))]
+pub fn disk_io() -> Result<Vec<DiskIoInfo>, Error> {
+    Err(Error::UnsupportedSystem)
 }
 
 /// Error types.
@@ -229,6 +251,8 @@ mod test {
     use crate::cpu_speed;
     #[cfg(not(any(target_os = "solaris", target_os = "illumos")))]
     use crate::disk_info;
+    #[cfg(any(target_os = "openbsd", target_os = "illumos", target_os = "solaris"))]
+    use crate::disk_io;
     #[cfg(not(target_os = "haiku"))]
     use crate::loadavg;
     use crate::{cpu_num, hostname, mem_info, os_release, os_type, proc_total};
@@ -295,6 +319,23 @@ mod test {
     pub fn test_disk_info() {
         let info = disk_info().unwrap();
         println!("disk_info(): {:?}", info);
+    }
+
+    #[test]
+    #[cfg(any(target_os = "openbsd", target_os = "illumos", target_os = "solaris"))]
+    pub fn test_disk_io() {
+        let disks = disk_io().unwrap();
+        assert!(disks.iter().all(|disk| !disk.name.is_empty()));
+        println!("disk_io(): {:?}", disks);
+    }
+
+    #[test]
+    #[cfg(target_os = "haiku")]
+    pub fn test_disk_io_is_unsupported() {
+        assert!(matches!(
+            crate::disk_io(),
+            Err(crate::Error::UnsupportedSystem)
+        ));
     }
 
     #[test]

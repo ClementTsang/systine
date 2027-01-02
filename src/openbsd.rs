@@ -5,7 +5,7 @@ use std::io;
 use std::mem::{MaybeUninit, size_of, size_of_val};
 use std::ptr::null_mut;
 
-use crate::{DiskInfo, Error, LoadAvg, MemInfo};
+use crate::{DiskInfo, DiskIoInfo, Error, LoadAvg, MemInfo};
 
 static OS_CTL_KERN: libc::c_int = 1;
 static OS_KERN_BOOTTIME: libc::c_int = 21;
@@ -14,6 +14,7 @@ const HW_CPUSPEED: libc::c_int = 12;
 const VM_UVMEXP: libc::c_int = 4;
 const VFS_GENERIC: libc::c_int = 0;
 const VFS_BCACHESTAT: libc::c_int = 3;
+const HW_DISKSTATS: libc::c_int = 9;
 const SWAP_NSWAP: libc::c_int = 3;
 const SWAP_STATS: libc::c_int = 4;
 const SWF_ENABLE: libc::c_int = 0x2;
@@ -37,6 +38,21 @@ struct UvmexpPrefix {
 struct BcacheStatsPrefix {
     _numbufs: i64,
     numbufpages: i64,
+}
+
+// Mirrors struct diskstats from OpenBSD's sys/sys/disk.h.
+#[repr(C)]
+struct DiskStats {
+    ds_name: [libc::c_char; 16],
+    _ds_busy: libc::c_int,
+    _ds_rxfer: u64,
+    _ds_wxfer: u64,
+    _ds_seek: u64,
+    ds_rbytes: u64,
+    ds_wbytes: u64,
+    _ds_attachtime: libc::timeval,
+    _ds_timestamp: libc::timeval,
+    _ds_time: libc::timeval,
 }
 
 // OpenBSD libc does not expose swapent, so mirror its public sys/swap.h layout.
@@ -314,6 +330,92 @@ pub fn disk_info() -> Result<DiskInfo, Error> {
     })
 }
 
+/// Get cumulative read and write byte counts for each disk device.
+///
+/// Compare snapshots to calculate disk I/O rates.
+pub fn disk_io() -> Result<Vec<DiskIoInfo>, Error> {
+    let mut mib = [libc::CTL_HW, HW_DISKSTATS];
+    let mut size = 0;
+    // SAFETY: A null output pointer asks sysctl for the required buffer size.
+    if unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            mib.len() as libc::c_uint,
+            null_mut(),
+            &mut size,
+            null_mut(),
+            0,
+        )
+    } == -1
+    {
+        return Err(Error::IO(io::Error::last_os_error()));
+    }
+
+    let stats_size = size_of::<DiskStats>();
+    if size == 0 {
+        return Ok(Vec::new());
+    }
+    if size % stats_size != 0 {
+        return Err(Error::Unknown);
+    }
+
+    let count = size / stats_size;
+    let buffer_size = count.checked_mul(stats_size).ok_or(Error::Unknown)?;
+    let mut stats = Vec::<MaybeUninit<DiskStats>>::new();
+    stats
+        .try_reserve_exact(count)
+        .map_err(|error| Error::General(error.to_string()))?;
+    stats.resize_with(count, MaybeUninit::uninit);
+
+    let mut written = buffer_size;
+    // SAFETY: `stats` has `count` aligned slots and `written` is their size in bytes.
+    if unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            mib.len() as libc::c_uint,
+            stats.as_mut_ptr().cast(),
+            &mut written,
+            null_mut(),
+            0,
+        )
+    } == -1
+    {
+        return Err(Error::IO(io::Error::last_os_error()));
+    }
+    if written > buffer_size || written % stats_size != 0 {
+        return Err(Error::Unknown);
+    }
+
+    let mut disks = Vec::new();
+    disks
+        .try_reserve_exact(written / stats_size)
+        .map_err(|error| Error::General(error.to_string()))?;
+    for stats in stats.iter().take(written / stats_size) {
+        // SAFETY: The successful sysctl call initialized each returned record.
+        disks.push(disk_io_from_stats(unsafe { stats.assume_init_ref() })?);
+    }
+
+    Ok(disks)
+}
+
+fn disk_io_from_stats(stats: &DiskStats) -> Result<DiskIoInfo, Error> {
+    let name_bytes = stats
+        .ds_name
+        .iter()
+        .take_while(|byte| **byte != 0)
+        .map(|byte| *byte as u8)
+        .collect::<Vec<_>>();
+    if name_bytes.is_empty() {
+        return Err(Error::Unknown);
+    }
+
+    Ok(DiskIoInfo {
+        name: String::from_utf8_lossy(&name_bytes).into_owned(),
+        read_bytes: stats.ds_rbytes,
+        write_bytes: stats.ds_wbytes,
+    })
+}
+
 fn read_sysctl_record(mib: &mut [libc::c_int]) -> Result<Vec<u8>, Error> {
     let mut size = 0;
     // SAFETY: `mib` is a valid sysctl name. A null output pointer asks sysctl
@@ -463,7 +565,10 @@ fn bytes_to_kib(bytes: u128) -> Result<u64, Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::{BcacheStatsPrefix, UvmexpPrefix, parse_bcache_pages, parse_uvmexp};
+    use super::{
+        BcacheStatsPrefix, DiskStats, UvmexpPrefix, disk_io_from_stats, parse_bcache_pages,
+        parse_uvmexp,
+    };
     use std::mem::{offset_of, size_of};
 
     fn write_i32(data: &mut [u8], offset: usize, value: i32) {
@@ -490,6 +595,44 @@ mod tests {
     fn rejects_truncated_openbsd_memory_sysctl_records() {
         assert!(parse_uvmexp(&[0; size_of::<UvmexpPrefix>() - 1]).is_err());
         assert!(parse_bcache_pages(&[0; size_of::<BcacheStatsPrefix>() - 1]).is_err());
+    }
+
+    #[test]
+    fn maps_openbsd_disk_byte_counters() {
+        let mut name = [0; 16];
+        name[..3].copy_from_slice(&[
+            b's' as libc::c_char,
+            b'd' as libc::c_char,
+            b'0' as libc::c_char,
+        ]);
+        let stats = DiskStats {
+            ds_name: name,
+            _ds_busy: 0,
+            _ds_rxfer: 0,
+            _ds_wxfer: 0,
+            _ds_seek: 0,
+            ds_rbytes: 4_096,
+            ds_wbytes: 8_192,
+            _ds_attachtime: libc::timeval {
+                tv_sec: 0,
+                tv_usec: 0,
+            },
+            _ds_timestamp: libc::timeval {
+                tv_sec: 0,
+                tv_usec: 0,
+            },
+            _ds_time: libc::timeval {
+                tv_sec: 0,
+                tv_usec: 0,
+            },
+        };
+
+        let Ok(disk) = disk_io_from_stats(&stats) else {
+            panic!("disk stats conversion failed");
+        };
+        assert_eq!(disk.name, "sd0");
+        assert_eq!(disk.read_bytes, 4_096);
+        assert_eq!(disk.write_bytes, 8_192);
     }
 }
 

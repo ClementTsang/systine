@@ -50,6 +50,7 @@ mod tests {
         assert!(matches!(cpu_num(), Err(Error::UnsupportedSystem)));
         assert!(matches!(cpu_speed(), Err(Error::UnsupportedSystem)));
         assert!(matches!(disk_info(), Err(Error::UnsupportedSystem)));
+        assert!(matches!(crate::disk_io(), Err(Error::UnsupportedSystem)));
         assert!(matches!(hostname(), Err(Error::UnsupportedSystem)));
         assert!(matches!(loadavg(), Err(Error::UnsupportedSystem)));
         assert!(matches!(mem_info(), Err(Error::UnsupportedSystem)));
