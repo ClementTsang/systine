@@ -2,6 +2,9 @@
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+const KSTAT_TYPE_IO: u8 = 3;
+const CLASS_DISK: &[u8] = b"disk\0";
+
 // There is presently no static CStr constructor, so use these constants with
 // the c() wrapper below:
 const MODULE_CPU_INFO: &[u8] = b"cpu_info\0";
@@ -70,6 +73,12 @@ mod wrapper {
             // which is managed by libkstat(3LIB).
             unsafe { CStr::from_ptr(self.ks_module.as_ptr()) }
         }
+
+        fn class(&self) -> &CStr {
+            // SAFETY: `ks_class` is a null-terminated C string within the `Kstat` struct,
+            // which is managed by libkstat(3LIB).
+            unsafe { CStr::from_ptr(self.ks_class.as_ptr()) }
+        }
     }
 
     #[repr(C)]
@@ -93,6 +102,13 @@ mod wrapper {
         name: [c_char; KSTAT_STRLEN],
         data_type: c_uchar,
         value: KstatValue,
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone)]
+    struct KstatIoPrefix {
+        nread: u64,
+        nwritten: u64,
     }
 
     unsafe extern "C" {
@@ -188,6 +204,15 @@ mod wrapper {
             unsafe { ks.as_ref() }.name()
         }
 
+        /// Return the class of the current kstat. This routine will panic if
+        /// step() has not returned true.
+        #[allow(clippy::expect_used)]
+        pub fn class(&self) -> &CStr {
+            let ks = self.ks.as_ref().expect("step() must return true first");
+            // SAFETY: `ks` is a valid pointer to a `Kstat` struct managed by libkstat.
+            unsafe { ks.as_ref() }.class()
+        }
+
         /// Look up a named kstat value.  For internal use by typed accessors.
         fn data_value(&self, statistic: &CStr) -> Option<NonNull<KstatNamed>> {
             let (ks, ksp) = if let Some(ks) = &self.ks {
@@ -236,6 +261,32 @@ mod wrapper {
                 // SAFETY: `kn` is a valid pointer to a `KstatNamed` struct returned by
                 // `kstat_data_lookup`. The `value.ui32` field is safely read.
                 .map(|kn| unsafe { kn.as_ref().value.ui32 })
+        }
+
+        pub fn data_io(&self) -> super::Result<Option<(u64, u64)>> {
+            let Some(ks) = &self.ks else {
+                return Ok(None);
+            };
+            let ksp = ks.as_ptr();
+            // SAFETY: `kstat_read` reads fresh data into the `Kstat` struct from the
+            // kernel. Returns -1 on failure, which is handled below.
+            if unsafe { kstat_read(self.kc.as_ptr(), ksp, null_mut()) } == -1 {
+                return Err(std::io::Error::last_os_error().into());
+            }
+
+            // SAFETY: `ks` is a valid pointer to a `Kstat` struct managed by libkstat.
+            let ks = unsafe { ks.as_ref() };
+            if ks.ks_type != super::KSTAT_TYPE_IO {
+                return Ok(None);
+            }
+            if ks.ks_data.is_null() || ks.ks_data_size < std::mem::size_of::<KstatIoPrefix>() {
+                return Err("invalid kstat I/O data".into());
+            }
+
+            // SAFETY: The kstat type and data size were checked above. This prefix
+            // contains the byte counters at the start of kstat_io_t.
+            let io = unsafe { std::ptr::read_unaligned(ks.ks_data.cast::<KstatIoPrefix>()) };
+            Ok(Some((io.nread, io.nwritten)))
         }
     }
 
@@ -297,6 +348,29 @@ pub fn nproc() -> Result<u64> {
     }
 
     Err("process count kstat not found".into())
+}
+
+pub fn disk_io() -> Result<Vec<crate::DiskIoInfo>> {
+    let mut k = wrapper::KstatWrapper::open()?;
+    k.lookup(None, None);
+
+    let mut disks = Vec::new();
+    while k.step() {
+        if k.class() != c(CLASS_DISK) {
+            continue;
+        }
+        let Some((read_bytes, write_bytes)) = k.data_io()? else {
+            continue;
+        };
+        disks.try_reserve(1).map_err(|error| error.to_string())?;
+        disks.push(crate::DiskIoInfo {
+            name: k.name().to_string_lossy().into_owned(),
+            read_bytes,
+            write_bytes,
+        });
+    }
+
+    Ok(disks)
 }
 
 pub struct Pages {

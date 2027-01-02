@@ -2,7 +2,7 @@
 
 use std::time::SystemTime;
 
-use crate::{DiskInfo, Error, LoadAvg, MemInfo};
+use crate::{DiskInfo, DiskIoInfo, Error, LoadAvg, MemInfo};
 
 #[path = "kstat.rs"]
 mod kstat;
@@ -107,6 +107,11 @@ pub fn mem_info() -> Result<MemInfo, Error> {
 /// Not supported on Illumos.
 pub fn disk_info() -> Result<DiskInfo, Error> {
     Err(Error::UnsupportedSystem)
+}
+
+/// Get cumulative read and write byte counts for each disk device.
+pub fn disk_io() -> Result<Vec<DiskIoInfo>, Error> {
+    Ok(kstat::disk_io()?)
 }
 
 /// Get hostname.
