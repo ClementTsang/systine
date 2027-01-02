@@ -93,7 +93,7 @@ pub fn mem_info() -> Result<MemInfo, Error> {
     let pages = kstat::pages()?;
     Ok(MemInfo {
         total: pages.physmem * pagesize / 1024,
-        avail: 0,
+        avail: pages.availrmem * pagesize / 1024,
         free: pages.freemem * pagesize / 1024,
         cached: 0,
         buffers: 0,

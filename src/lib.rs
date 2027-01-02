@@ -83,8 +83,8 @@ pub struct MemInfo {
     pub total: u64,
     /// Free physical memory in KiB.
     pub free: u64,
-    /// Estimated available physical memory in KiB. Zero means the platform
-    /// does not provide this value.
+    /// Estimated available physical memory in KiB. The estimate can include
+    /// memory that the platform can reclaim. Zero can mean no estimate is provided.
     pub avail: u64,
 
     /// Buffer memory in KiB.
@@ -286,6 +286,7 @@ mod test {
     pub fn test_mem_info() {
         let mem = mem_info().unwrap();
         assert!(mem.total > 0);
+        assert!(mem.avail <= mem.total);
         println!("mem_info(): {:?}", mem);
     }
 

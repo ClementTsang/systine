@@ -196,7 +196,7 @@ fn mem_info_from_system_info(info: &libc::system_info) -> Result<MemInfo, Error>
     Ok(MemInfo {
         total: pages_to_kib(info.max_pages)?,
         free: pages_to_kib(info.max_pages.saturating_sub(info.used_pages))?,
-        avail: 0,
+        avail: info.free_memory / 1024,
         buffers: 0,
         cached: pages_to_kib(info.cached_pages)?,
         swap_total: pages_to_kib(info.max_swap_pages)?,
@@ -234,6 +234,7 @@ mod tests {
         info.max_pages = 100;
         info.used_pages = 25;
         info.cached_pages = 10;
+        info.free_memory = 64 * 1024;
         info.max_swap_pages = 40;
         info.free_swap_pages = 30;
 
@@ -242,6 +243,7 @@ mod tests {
         };
         assert_eq!(memory.total, 400);
         assert_eq!(memory.free, 300);
+        assert_eq!(memory.avail, 64);
         assert_eq!(memory.cached, 40);
         assert_eq!(memory.swap_total, 160);
         assert_eq!(memory.swap_free, 120);

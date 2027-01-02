@@ -15,6 +15,7 @@ const STAT_BOOT_TIME: &[u8] = b"boot_time\0";
 const STAT_NPROC: &[u8] = b"nproc\0";
 
 const NAME_SYSTEM_PAGES: &[u8] = b"system_pages\0";
+const STAT_AVAILRMEM: &[u8] = b"availrmem\0";
 const STAT_FREEMEM: &[u8] = b"freemem\0";
 const STAT_PHYSMEM: &[u8] = b"physmem\0";
 
@@ -299,6 +300,7 @@ pub fn nproc() -> Result<u64> {
 }
 
 pub struct Pages {
+    pub availrmem: u64,
     pub freemem: u64,
     pub physmem: u64,
 }
@@ -313,6 +315,9 @@ pub fn pages() -> Result<Pages> {
             continue;
         }
 
+        let Some(availrmem) = k.data_ulong(c(STAT_AVAILRMEM)) else {
+            continue;
+        };
         let Some(freemem) = k.data_ulong(c(STAT_FREEMEM)) else {
             continue;
         };
@@ -320,7 +325,11 @@ pub fn pages() -> Result<Pages> {
             continue;
         };
 
-        return Ok(Pages { freemem, physmem });
+        return Ok(Pages {
+            availrmem,
+            freemem,
+            physmem,
+        });
     }
 
     Err("system pages kstat not available".into())
