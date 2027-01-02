@@ -204,6 +204,15 @@ mod wrapper {
             unsafe { ks.as_ref() }.name()
         }
 
+        /// Return the class of the current kstat. This routine will panic if
+        /// step() has not returned true.
+        #[allow(clippy::expect_used)]
+        pub fn class(&self) -> &CStr {
+            let ks = self.ks.as_ref().expect("step() must return true first");
+            // SAFETY: `ks` is a valid pointer to a `Kstat` struct managed by libkstat.
+            unsafe { ks.as_ref() }.class()
+        }
+
         /// Look up a named kstat value.  For internal use by typed accessors.
         fn data_value(&self, statistic: &CStr) -> Option<NonNull<KstatNamed>> {
             let (ks, ksp) = if let Some(ks) = &self.ks {
@@ -267,7 +276,7 @@ mod wrapper {
 
             // SAFETY: `ks` is a valid pointer to a `Kstat` struct managed by libkstat.
             let ks = unsafe { ks.as_ref() };
-            if ks.ks_type != KSTAT_TYPE_IO {
+            if ks.ks_type != super::KSTAT_TYPE_IO {
                 return Ok(None);
             }
             if ks.ks_data.is_null() || ks.ks_data_size < std::mem::size_of::<KstatIoPrefix>() {
