@@ -29,6 +29,8 @@ struct UvmexpPrefix {
     _pageshift: libc::c_int,
     npages: libc::c_int,
     free: libc::c_int,
+    _active: libc::c_int,
+    inactive: libc::c_int,
 }
 
 #[repr(C)]
@@ -220,13 +222,18 @@ pub fn proc_total() -> Result<u64, Error> {
 pub fn mem_info() -> Result<MemInfo, Error> {
     let mut uvm_mib = [libc::CTL_VM, VM_UVMEXP];
     let uvm = read_sysctl_record(&mut uvm_mib)?;
-    let (page_size, total_pages, free_pages) = parse_uvmexp(&uvm)?;
-    if page_size <= 0 || total_pages <= 0 || free_pages < 0 {
+    let (page_size, total_pages, free_pages, inactive_pages) = parse_uvmexp(&uvm)?;
+    if page_size <= 0 || total_pages <= 0 || free_pages < 0 || inactive_pages < 0 {
         return Err(Error::Unknown);
     }
     let page_size = u64::try_from(page_size).map_err(|_| Error::Unknown)?;
     let total_pages = u64::try_from(total_pages).map_err(|_| Error::Unknown)?;
     let free_pages = u64::try_from(free_pages).map_err(|_| Error::Unknown)?;
+    let inactive_pages = u64::try_from(inactive_pages).map_err(|_| Error::Unknown)?;
+    let avail_pages = free_pages
+        .checked_add(inactive_pages)
+        .filter(|pages| *pages <= total_pages)
+        .ok_or(Error::Unknown)?;
 
     let mut bcache_mib = [libc::CTL_VFS, VFS_GENERIC, VFS_BCACHESTAT];
     let bcache = read_sysctl_record(&mut bcache_mib)?;
@@ -236,7 +243,7 @@ pub fn mem_info() -> Result<MemInfo, Error> {
     Ok(MemInfo {
         total: pages_to_kib(total_pages, page_size)?,
         free: pages_to_kib(free_pages, page_size)?,
-        avail: 0,
+        avail: pages_to_kib(avail_pages, page_size)?,
         buffers: 0,
         cached: pages_to_kib(cached_pages, page_size)?,
         swap_total,
@@ -356,7 +363,9 @@ fn read_sysctl_record(mib: &mut [libc::c_int]) -> Result<Vec<u8>, Error> {
     Ok(record)
 }
 
-fn parse_uvmexp(data: &[u8]) -> Result<(libc::c_int, libc::c_int, libc::c_int), Error> {
+fn parse_uvmexp(
+    data: &[u8],
+) -> Result<(libc::c_int, libc::c_int, libc::c_int, libc::c_int), Error> {
     if data.len() < size_of::<UvmexpPrefix>() {
         return Err(Error::Unknown);
     }
@@ -365,6 +374,7 @@ fn parse_uvmexp(data: &[u8]) -> Result<(libc::c_int, libc::c_int, libc::c_int), 
         read_i32(data, std::mem::offset_of!(UvmexpPrefix, pagesize))?,
         read_i32(data, std::mem::offset_of!(UvmexpPrefix, npages))?,
         read_i32(data, std::mem::offset_of!(UvmexpPrefix, free))?,
+        read_i32(data, std::mem::offset_of!(UvmexpPrefix, inactive))?,
     ))
 }
 
@@ -467,7 +477,8 @@ mod tests {
         write_i32(&mut uvm, offset_of!(UvmexpPrefix, pagesize), 4_096);
         write_i32(&mut uvm, offset_of!(UvmexpPrefix, npages), 2_000);
         write_i32(&mut uvm, offset_of!(UvmexpPrefix, free), 300);
-        assert_eq!(parse_uvmexp(&uvm).ok(), Some((4_096, 2_000, 300)));
+        write_i32(&mut uvm, offset_of!(UvmexpPrefix, inactive), 200);
+        assert_eq!(parse_uvmexp(&uvm).ok(), Some((4_096, 2_000, 300, 200)));
 
         let mut bcache = vec![0; size_of::<BcacheStatsPrefix>()];
         let offset = offset_of!(BcacheStatsPrefix, numbufpages);
